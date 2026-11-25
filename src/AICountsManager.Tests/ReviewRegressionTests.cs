@@ -42,7 +42,7 @@ internal static partial class Program
             && requested.Select(u => u.AbsoluteUri).SequenceEqual([
                 "https://chat.openai.com/backend-api/wham/usage", "https://chat.openai.com/backend-api/wham/rate-limit-reset-credits"]),
             "Official URI or valid weekly-only quota changed.");
-        Check(service.BuildTrayTooltip() == "Personal · 72 % semanal restante", "Weekly-only plan lost its tray percentage.");
+        Check(service.BuildTrayTooltip() == "Personal · Semanal 72%", "Weekly-only plan lost its tray percentage.");
         foreach (var invalid in new[] { "{}", "null", "[]", "{broken", """{"rate_limit":{"allowed":true,"primary_window":{"limit_window_seconds":604800}}}""",
             """{"rate_limit":{"primary_window":{"used_percent":"bad","limit_window_seconds":604800}}}""",
             """{"rate_limit":{"primary_window":{"used_percent":25,"limit_window_seconds":3600}}}""" })
@@ -204,7 +204,7 @@ internal static partial class Program
         try
         {
             var icon = UiField<System.Windows.Forms.NotifyIcon>(tray, "_notifyIcon");
-            await EventuallyAsync(() => Task.FromResult(icon.Text.Contains("72% semanal") && icon.Text.Contains("Cuenta personal")));
+            await EventuallyAsync(() => Task.FromResult(icon.Text.Contains("Semanal 72%") && icon.Text.Contains("Cuenta personal")));
             var calls = (client.Calls, google.Calls);
             var mouseMove = typeof(System.Windows.Forms.NotifyIcon).GetMethod("OnMouseMove",
                 System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
@@ -219,7 +219,7 @@ internal static partial class Program
             Repository(paths).SaveUsage("Personal", usage with { Weekly = usage.Weekly with { UsedPercent = 35 } });
             var apply = typeof(TrayApplicationContext).GetMethod("ApplyState", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
             apply.Invoke(tray, null);
-            Check(icon.Text.Contains("65% semanal") && UiField<DashboardState>(form, "_state").ActiveProfile.WeeklyRemainingPercent == 72,
+            Check(icon.Text.Contains("Semanal 65%") && UiField<DashboardState>(form, "_state").ActiveProfile.WeeklyRemainingPercent == 72,
                 "A hidden flyout was updated or the tray label did not refresh.");
             open.Set();
             await EventuallyAsync(() => Task.FromResult(tray.WidgetVisible));
@@ -233,8 +233,8 @@ internal static partial class Program
     private static Task TrayProviderLimitsAsync() => InTemporaryStoreAsync(async paths =>
     {
         using var service = CreateService(paths);
-        var google = SampleAntigravity() with { Name = "Google" };
-        var claude = google with { Provider = ProviderIds.Claude, Name = "Trabajo", ProfileId = "saved", IsActive = true,
+        var google = SampleAntigravity() with { Name = "Antigravity" };
+        var claude = google with { Provider = ProviderIds.Claude, Name = "Equipo de Tecnología", ProfileId = "saved", IsActive = true,
             Quotas = [new("seven_day_opus", "Opus", "Semanal", 93, 10080, null),
                 new("five_hour", "Claude", "5 h", 15, 300, null), new("seven_day", "Claude", "Semanal", 26, 10080, null)] };
         var inactive = claude with { Name = "Otra", ProfileId = "other", IsActive = false };
@@ -243,28 +243,33 @@ internal static partial class Program
             Quotas = [new("auto", "Cursor", "Auto", 91, 44640, null), new("cycle", "Cursor", "Ciclo", 43, 44640, null)] };
         var state = SampleState() with { OtherAccounts = [cursor, inactive, live, claude, google] };
         var lines = service.BuildTrayTooltip(state).Split(Environment.NewLine);
-        Check(lines.SequenceEqual(["Restante", "Personal · 65% 5 h, 82% semanal", "Google · 77% 5 h, 19% semanal",
-            "Trabajo · 85% 5 h, 74% semanal", "c@demo.es · 57% ciclo"]), "Active identifiers, balances or provider order changed.");
+        Check(lines.SequenceEqual(["Personal · Sesión 65%", "Antigravity · Sesión 77%", "Equipo de Tecnología · Sesión 85%",
+            "Cursor · 57%"]), "Expected one primary quota per card title, without a heading or email substitution.");
+        var weeklyCodex = state.ActiveProfile with { Name = "Dpto_Tecno", SessionLimitNotApplicable = true, WeeklyRemainingPercent = 27 };
+        var fullGoogle = google with { Quotas = [new("5h", "Gemini", "5 h", 0, 300, null), new("week", "Gemini", "Semanal", 15, 10080, null)] };
+        var activeClaude = claude with { Quotas = [new("five_hour", "Claude", "5 h", 5, 300, null), new("seven_day", "Claude", "Semanal", 10, 10080, null)] };
+        Check(service.BuildTrayTooltip(state with { ActiveProfile = weeklyCodex, OtherAccounts = [inactive, activeClaude, fullGoogle] })
+            .Split(Environment.NewLine).SequenceEqual(["Dpto_Tecno · Semanal 27%", "Antigravity · Sesión 100%", "Equipo de Tecnología · Sesión 95%"]),
+            "The three active accounts should fit with their complete card titles and one remaining percentage each.");
 
         await service.SetCurrentProviderEnabledAsync(ProviderIds.Codex, false);
         var expired = google with { Quotas = [new("5h", "", "", 90, 300, 1), new("week", "", "", 100, 10080, null)] };
         var tip = service.BuildTrayTooltip(state with { OtherAccounts = [inactive, live, expired] });
-        Check(tip.Split(Environment.NewLine).SequenceEqual(["Restante", "Google · 0% semanal", "Terminal · 85% 5 h, 74% semanal"]),
+        Check(tip.Split(Environment.NewLine).SequenceEqual(["Antigravity · Semanal 0%", "Terminal · Sesión 85%"]),
             "Disabling Codex lost a live session, displayed an inactive alias or revived an expired limit.");
         Check(service.BuildTrayTooltip(state with { OtherAccounts = [inactive, ProviderUsage.Unavailable(ProviderIds.Antigravity, "sin sesión"),
             cursor with { Status = "disconnected" }] }) == "AICountsManager", "A signed-out or inactive account appeared in the tray.");
         var future = google with { Provider = "future-client", Name = "Mi alias" };
-        Check(TrayTooltip.Format(null, null, null, [future]) == "Mi alias · 77 % 5 h, 19 % semanal restante",
+        Check(TrayTooltip.Format(null, null, null, [future]) == "Mi alias · Sesión 77%",
             "A registered provider with timed quotas needs no special tray integration.");
 
         var name = string.Concat(Enumerable.Repeat("e\u0301😀", 45)) + "\r\nextra\0line";
         var packed = TrayTooltip.Format(name, 100, 100, [google with { Name = name }, claude with { Name = name }, cursor with { Name = name }]);
         using var icon = new System.Windows.Forms.NotifyIcon { Text = packed };
-        var packedRows = icon.Text.Split(Environment.NewLine).Skip(1).ToArray();
+        var packedRows = icon.Text.Split(Environment.NewLine);
         var boundaries = System.Globalization.StringInfo.ParseCombiningCharacters(name);
         Check(icon.Text.Length <= 127 && packedRows.Length == 4 &&
-            packedRows.Select(row => row.Split(" · ")[1]).SequenceEqual(["100% 5 h, 100% semanal", "77% 5 h, 19% semanal",
-            "85% 5 h, 74% semanal", "57% ciclo"]) &&
+            packedRows.Select(row => row.Split(" · ")[1]).SequenceEqual(["Sesión 100%", "Sesión 77%", "Sesión 85%", "57%"]) &&
             packedRows.All(row => !row.Contains('\0') && boundaries.Contains(row.IndexOf('…'))),
             "The native tooltip dropped a provider, split a name into lines or truncated a percentage.");
     });

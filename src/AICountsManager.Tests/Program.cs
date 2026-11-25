@@ -22,7 +22,7 @@ internal static partial class Program
         ("review isolates a corrupt Claude index and reserves space before enrollment", ReviewClaudeIndexAsync),
         ("review updates known Claude history at capacity and reclaims expired entries", ReviewClaudeHistoryCapacityAsync),
         ("review opens the existing flyout on request and only updates the tray while hidden", ReviewTrayAsync),
-        ("tray shows only the active account per provider and fits every quota in the native tooltip", TrayProviderLimitsAsync),
+        ("tray shows each active card title with its primary remaining quota", TrayProviderLimitsAsync),
         ("quota feedback hides empty inventories and highlights only expirations within seven days", QuotaFeedbackExpiryAsync),
         ("quota feedback distinguishes transport, authentication, service and cancellation across providers", QuotaFeedbackTransportAsync),
         ("quota feedback preserves cached quotas and resets during connection failures", QuotaFeedbackCacheAsync),
