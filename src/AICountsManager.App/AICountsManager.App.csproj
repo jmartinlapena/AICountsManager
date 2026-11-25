@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>AICountsManager</AssemblyName>
     <RootNamespace>AICountsManager</RootNamespace>
-    <Version>3.5.3</Version>
+    <Version>3.5.4</Version>
     <ApplicationIcon>../../assets/icon.ico</ApplicationIcon>
     <Product>AICountsManager</Product>
     <Authors>Jorge Martin</Authors>
@@ -23,6 +23,7 @@
     <Using Include="System.Net.Http" />
     <Page Remove="WidgetWindow.xaml" />
     <EmbeddedResource Include="WidgetWindow.xaml" />
+    <EmbeddedResource Include="../../assets/antigravity.png" LogicalName="AICountsManager.antigravity.png" />
     <Content Include="..\..\assets\provider-icons-LICENSE.txt"><Link>assets/provider-icons-LICENSE.txt</Link><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
     <Content Include="..\..\assets\icon.ico">
       <Link>assets\icon.ico</Link>

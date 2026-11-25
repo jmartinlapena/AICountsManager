@@ -197,13 +197,20 @@ internal static partial class Program
         var process = new FakeProcessController(false);
         var usage = UsageClient.NormalizeWhamUsage(PlanPayload("prolite"));
         var client = new BatchUsageClient((_, _) => Task.FromResult(usage));
-        using var service = new AICountsManagerService(paths, process, new FakeAppServerClient(), client, false);
+        var google = new FakeQuotaProvider();
+        using var service = new AICountsManagerService(paths, process, new FakeAppServerClient(), client, false, google);
         using var open = new AutoResetEvent(false);
         using var tray = new TrayApplicationContext(service, open);
         try
         {
             var icon = UiField<System.Windows.Forms.NotifyIcon>(tray, "_notifyIcon");
-            await EventuallyAsync(() => Task.FromResult(icon.Text.Contains("72 % semanal")));
+            await EventuallyAsync(() => Task.FromResult(icon.Text.Contains("72% semanal") && icon.Text.Contains("Cuenta personal")));
+            var calls = (client.Calls, google.Calls);
+            var mouseMove = typeof(System.Windows.Forms.NotifyIcon).GetMethod("OnMouseMove",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            mouseMove.Invoke(icon, [new System.Windows.Forms.MouseEventArgs(System.Windows.Forms.MouseButtons.None, 0, 0, 0, 0)]);
+            Check(icon.Text == service.BuildTrayTooltip(service.BuildDashboardState()) && (client.Calls, google.Calls) == calls,
+                "Visible and background tooltips disagree, or moving over the icon queried a provider.");
             Check(!tray.WidgetCreated && process.CaptureCalls == 0, "Background tooltip read created the flyout or enumerated processes.");
             open.Set();
             await EventuallyAsync(() => Task.FromResult(tray.WidgetVisible));
@@ -212,7 +219,7 @@ internal static partial class Program
             Repository(paths).SaveUsage("Personal", usage with { Weekly = usage.Weekly with { UsedPercent = 35 } });
             var apply = typeof(TrayApplicationContext).GetMethod("ApplyState", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
             apply.Invoke(tray, null);
-            Check(icon.Text.Contains("65 % semanal") && UiField<DashboardState>(form, "_state").ActiveProfile.WeeklyRemainingPercent == 72,
+            Check(icon.Text.Contains("65% semanal") && UiField<DashboardState>(form, "_state").ActiveProfile.WeeklyRemainingPercent == 72,
                 "A hidden flyout was updated or the tray label did not refresh.");
             open.Set();
             await EventuallyAsync(() => Task.FromResult(tray.WidgetVisible));
@@ -222,4 +229,43 @@ internal static partial class Program
         }
         finally { tray.ExitThread(); }
     }));
+
+    private static Task TrayProviderLimitsAsync() => InTemporaryStoreAsync(async paths =>
+    {
+        using var service = CreateService(paths);
+        var google = SampleAntigravity() with { Name = "Google" };
+        var claude = google with { Provider = ProviderIds.Claude, Name = "Trabajo", ProfileId = "saved", IsActive = true,
+            Quotas = [new("seven_day_opus", "Opus", "Semanal", 93, 10080, null),
+                new("five_hour", "Claude", "5 h", 15, 300, null), new("seven_day", "Claude", "Semanal", 26, 10080, null)] };
+        var inactive = claude with { Name = "Otra", ProfileId = "other", IsActive = false };
+        var live = claude with { Name = "Terminal", ProfileId = null, IsActive = false };
+        var cursor = google with { Provider = ProviderIds.Cursor, Name = "Cursor", Email = "c@demo.es",
+            Quotas = [new("auto", "Cursor", "Auto", 91, 44640, null), new("cycle", "Cursor", "Ciclo", 43, 44640, null)] };
+        var state = SampleState() with { OtherAccounts = [cursor, inactive, live, claude, google] };
+        var lines = service.BuildTrayTooltip(state).Split(Environment.NewLine);
+        Check(lines.SequenceEqual(["Restante", "Personal · 65% 5 h, 82% semanal", "Google · 77% 5 h, 19% semanal",
+            "Trabajo · 85% 5 h, 74% semanal", "c@demo.es · 57% ciclo"]), "Active identifiers, balances or provider order changed.");
+
+        await service.SetCurrentProviderEnabledAsync(ProviderIds.Codex, false);
+        var expired = google with { Quotas = [new("5h", "", "", 90, 300, 1), new("week", "", "", 100, 10080, null)] };
+        var tip = service.BuildTrayTooltip(state with { OtherAccounts = [inactive, live, expired] });
+        Check(tip.Split(Environment.NewLine).SequenceEqual(["Restante", "Google · 0% semanal", "Terminal · 85% 5 h, 74% semanal"]),
+            "Disabling Codex lost a live session, displayed an inactive alias or revived an expired limit.");
+        Check(service.BuildTrayTooltip(state with { OtherAccounts = [inactive, ProviderUsage.Unavailable(ProviderIds.Antigravity, "sin sesión"),
+            cursor with { Status = "disconnected" }] }) == "AICountsManager", "A signed-out or inactive account appeared in the tray.");
+        var future = google with { Provider = "future-client", Name = "Mi alias" };
+        Check(TrayTooltip.Format(null, null, null, [future]) == "Mi alias · 77 % 5 h, 19 % semanal restante",
+            "A registered provider with timed quotas needs no special tray integration.");
+
+        var name = string.Concat(Enumerable.Repeat("e\u0301😀", 45)) + "\r\nextra\0line";
+        var packed = TrayTooltip.Format(name, 100, 100, [google with { Name = name }, claude with { Name = name }, cursor with { Name = name }]);
+        using var icon = new System.Windows.Forms.NotifyIcon { Text = packed };
+        var packedRows = icon.Text.Split(Environment.NewLine).Skip(1).ToArray();
+        var boundaries = System.Globalization.StringInfo.ParseCombiningCharacters(name);
+        Check(icon.Text.Length <= 127 && packedRows.Length == 4 &&
+            packedRows.Select(row => row.Split(" · ")[1]).SequenceEqual(["100% 5 h, 100% semanal", "77% 5 h, 19% semanal",
+            "85% 5 h, 74% semanal", "57% ciclo"]) &&
+            packedRows.All(row => !row.Contains('\0') && boundaries.Contains(row.IndexOf('…'))),
+            "The native tooltip dropped a provider, split a name into lines or truncated a percentage.");
+    });
 }

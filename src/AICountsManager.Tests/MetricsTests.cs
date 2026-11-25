@@ -293,6 +293,10 @@ internal static partial class Program
                 "The Codex palette changes with the Windows accent or uses identical quota colors.");
             var icon = Descendants(ProviderIcons.Create(ProviderIds.Codex, secondAccent)).OfType<System.Windows.Shapes.Path>().Single();
             Check(((M.SolidColorBrush)icon.Fill).Color == theme.Text, "The Codex icon no longer uses its original monochrome color.");
+            var google = Descendants(ProviderIcons.Create(ProviderIds.Antigravity, theme)).OfType<C.Image>().Single();
+            var nextGoogle = Descendants(ProviderIcons.Create(ProviderIds.Antigravity, secondAccent)).OfType<C.Image>().Single();
+            Check(google.Source is M.Imaging.BitmapSource { IsFrozen: true, PixelWidth: <= 128 } && ReferenceEquals(google.Source, nextGoogle.Source),
+                "The full-color Antigravity artwork was tinted or decoded again.");
             using var row = new AccountRow(secondAccent);
             row.Update(SampleProfile("Personal", true), false);
             Check(UiField<C.Border[]>(row, "_fills").Select(fill => ((M.SolidColorBrush)fill.Background).Color).SequenceEqual(palette),

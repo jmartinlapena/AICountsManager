@@ -1,3 +1,7 @@
+The full-color Antigravity mark in antigravity.png is Google's product artwork.
+Source: the transparent PNG embedded in Google Antigravity IDE's resources/app/out/media/code-icon.svg.
+The following MIT license applies to the provider symbol paths sourced from OpenUsage.
+
 MIT License
 
 Copyright (c) 2026 Robin Ebers

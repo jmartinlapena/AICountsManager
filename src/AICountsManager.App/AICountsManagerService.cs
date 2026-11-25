@@ -141,28 +141,20 @@ internal sealed partial class AICountsManagerService : IDisposable
 
     public string BuildTrayTooltip(DashboardState? state = null)
     {
-        if (!_codexEnabled)
+        var other = state?.OtherAccounts ?? OtherAccounts;
+        if (_codexEnabled && state is { ActiveProfile.IsActive: true })
         {
-            var other = (state?.OtherAccounts ?? OtherAccounts).FirstOrDefault(a => a.Quotas.Any(q => q.CurrentUsed.HasValue));
-            if (other is not null)
-            {
-                var used = other.Quotas.First(q => q.CurrentUsed.HasValue).CurrentUsed!.Value;
-                var label = $"AICountsManager - {other.Name} - {Math.Clamp(100 - used, 0, 100):0}% restante";
-                return label.Length <= 63 ? label : label[..63];
-            }
-            return "AICountsManager";
+            var active = state.ActiveProfile;
+            return TrayTooltip.Format(active.Name, active.SessionLimitNotApplicable ? null : active.SessionRemainingPercent,
+                active.WeeklyRemainingPercent, other);
         }
-        var name = state?.ActiveProfile.Name ?? _profiles.LoadAppConfig().ActiveProfile;
-        if (string.IsNullOrWhiteSpace(name)) return "AICountsManager";
-        var usage = state is null ? GetUsage(_profiles.LoadUsageCache(), name) : null;
-        var session = state is null ? DisplayRemainingPercent(usage!.Session) : state.ActiveProfile.SessionRemainingPercent;
-        var weekly = state is null ? DisplayRemainingPercent(usage!.Weekly) : state.ActiveProfile.WeeklyRemainingPercent;
-        var weeklyOnly = state?.ActiveProfile.SessionLimitNotApplicable ?? usage!.SessionLimitNotApplicable;
-        var balance = weeklyOnly && weekly is double week ? $"{week:0} % semanal restante"
-            : session is double remaining ? $"{remaining:0} % restante" : "sin datos";
-        var maxName = 63 - balance.Length - 3;
-        if (name.Length > maxName) name = name[..(maxName - 1)] + "…";
-        return $"{name} · {balance}";
+        if (_codexEnabled && state is null && _profiles.LoadAppConfig().ActiveProfile is { Length: > 0 } name)
+        {
+            var usage = GetUsage(_profiles.LoadUsageCache(), name);
+            return TrayTooltip.Format(name, usage.SessionLimitNotApplicable ? null : DisplayRemainingPercent(usage.Session),
+                DisplayRemainingPercent(usage.Weekly), other);
+        }
+        return TrayTooltip.Format(null, null, null, other);
     }
 
     public bool StrictVerificationEnabled() => _profiles.LoadAppConfig().StrictVerification;
