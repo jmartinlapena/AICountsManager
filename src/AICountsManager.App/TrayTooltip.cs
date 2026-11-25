@@ -8,22 +8,24 @@ internal static class TrayTooltip
     private const string Separator = " · ";
     private const string NoData = "sin datos";
 
-    internal static string Format(string? codexName, double? session, double? weekly, IReadOnlyList<ProviderUsage> accounts)
+    internal static string Format(IReadOnlyList<CurrentProviderSetting> providers, IReadOnlyList<ProviderUsage> accounts,
+        string? codexName = null, double? session = null, double? weekly = null)
     {
         var rows = new List<(string Name, string Balance)>(4);
-        if (!string.IsNullOrWhiteSpace(codexName))
-            rows.Add((SingleLine(codexName), PrimaryWindow(session, weekly)));
-        var providers = accounts.GroupBy(a => a.Provider).OrderBy(group => group.Key switch
+        foreach (var provider in providers)
         {
-            ProviderIds.Antigravity => 0, ProviderIds.Claude => 1, ProviderIds.Cursor => 2, _ => 3
-        });
-        foreach (var group in providers)
-        {
-            var account = group.FirstOrDefault(a => a.IsActive)
-                ?? group.FirstOrDefault(a => a.ProfileId is null && !string.IsNullOrEmpty(a.Identity)
+            if (!provider.Enabled) continue;
+            if (provider.Id == ProviderIds.Codex)
+            {
+                if (!string.IsNullOrWhiteSpace(codexName))
+                    rows.Add((SingleLine(codexName), PrimaryWindow(session, weekly)));
+                continue;
+            }
+            var account = accounts.FirstOrDefault(a => a.Provider == provider.Id && a.IsActive)
+                ?? accounts.FirstOrDefault(a => a.Provider == provider.Id && a.ProfileId is null && !string.IsNullOrEmpty(a.Identity)
                     && a.Status != "disconnected" && a.HttpStatus is not (401 or 403));
             if (account is null) continue;
-            var name = string.IsNullOrWhiteSpace(account.Name) ? ProviderIds.Name(group.Key) : account.Name;
+            var name = string.IsNullOrWhiteSpace(account.Name) ? provider.Name : account.Name;
             rows.Add((SingleLine(name), Balance(account)));
         }
         if (rows.Count == 0) return "AICountsManager";

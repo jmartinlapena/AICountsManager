@@ -145,16 +145,16 @@ internal sealed partial class AICountsManagerService : IDisposable
         if (_codexEnabled && state is { ActiveProfile.IsActive: true })
         {
             var active = state.ActiveProfile;
-            return TrayTooltip.Format(active.Name, active.SessionLimitNotApplicable ? null : active.SessionRemainingPercent,
-                active.WeeklyRemainingPercent, other);
+            return TrayTooltip.Format(CurrentProviders, other, active.Name,
+                active.SessionLimitNotApplicable ? null : active.SessionRemainingPercent, active.WeeklyRemainingPercent);
         }
         if (_codexEnabled && state is null && _profiles.LoadAppConfig().ActiveProfile is { Length: > 0 } name)
         {
             var usage = GetUsage(_profiles.LoadUsageCache(), name);
-            return TrayTooltip.Format(name, usage.SessionLimitNotApplicable ? null : DisplayRemainingPercent(usage.Session),
-                DisplayRemainingPercent(usage.Weekly), other);
+            return TrayTooltip.Format(CurrentProviders, other, name,
+                usage.SessionLimitNotApplicable ? null : DisplayRemainingPercent(usage.Session), DisplayRemainingPercent(usage.Weekly));
         }
-        return TrayTooltip.Format(null, null, null, other);
+        return TrayTooltip.Format(CurrentProviders, other);
     }
 
     public bool StrictVerificationEnabled() => _profiles.LoadAppConfig().StrictVerification;

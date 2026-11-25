@@ -67,18 +67,27 @@ internal static partial class Program
     });
     private static Task RegisteredProvidersUiAsync() => InTemporaryStoreAsync(paths => RunOnUiThreadAsync(async () =>
     {
-        var future = new FakeQuotaProvider { Id = "future-client", Result = SampleAntigravity() with { Provider = "future-client" } };
-        using var service = new AICountsManagerService(paths, new FakeProcessController(false), new NoPollingAppServer(), new FakeUsageClient(), false, new FakeQuotaProvider(), additionalProviders: [future]);
+        var future = new FakeQuotaProvider { Id = "future-client", Result = SampleAntigravity() with { Provider = "future-client", Name = "future-client" } };
+        var google = new FakeQuotaProvider { Result = SampleAntigravity() with { Name = "Antigravity" } };
+        using var service = new AICountsManagerService(paths, new FakeProcessController(false), new NoPollingAppServer(), new FakeUsageClient(), false, future, additionalProviders: [google]);
         await service.RefreshCurrentProvidersAsync();
         using var form = new WidgetForm(service, new UiTheme(true,false,false), false); form.ApplyState(service.BuildDashboardState()); form.ShowSettings(true);
         Check(form.Visual.Title == "AICountsManager" && ((C.TextBlock)form.Visual.FindName("TitleLabel")).Text == "AICountsManager", "The window or header has an outdated product name.");
         var toggles = UiField<Dictionary<string,C.CheckBox>>(form,"_providerToggles");
         Check(toggles.Count == 3 && toggles.ContainsKey(ProviderIds.Codex) && toggles.ContainsKey("future-client"), "Registered adapter missing from generic settings.");
+        var providerPanel = (C.StackPanel)form.Visual.FindName("ProviderToggles");
+        var externalNames = providerPanel.Children.OfType<C.CheckBox>().Where(toggle => toggle.IsChecked == true && toggle != toggles[ProviderIds.Codex])
+            .Select(toggle => toggle.Content.ToString()).ToArray();
+        var state = service.BuildDashboardState();
+        var tooltip = service.BuildTrayTooltip(state with { OtherAccounts = state.OtherAccounts!.Reverse().ToArray() });
+        Check(tooltip == service.BuildTrayTooltip() && tooltip.Split(Environment.NewLine).Select(line => line.Split(" · ")[0]).SequenceEqual(externalNames),
+            "The background and open-panel tooltip must match the actual Provider toggles even when readings arrive in reverse order.");
         Check(UiField<C.ContextMenu>(form,"_addMenu").Items.OfType<C.MenuItem>().Any(m => m.Header.ToString()!.Contains("future-client")), "Registered adapter missing from add menu.");
         Check(((C.StackPanel)form.Visual.FindName("OrderList")).Children.Count == 2, "Registered adapters missing from unified ordering.");
         toggles["future-client"].IsChecked = false; toggles["future-client"].RaiseEvent(new W.RoutedEventArgs(C.Primitives.ButtonBase.ClickEvent));
         await EventuallyAsync(() => Task.FromResult(toggles["future-client"].IsEnabled));
         Check(service.BuildDashboardState().OtherAccounts!.Single().Provider == ProviderIds.Antigravity, "Generic toggle disabled the wrong provider.");
+        Check(service.BuildTrayTooltip(state) == "Antigravity · Sesión 77%", "A disabled provider reappeared from an earlier dashboard snapshot.");
         Check(new CurrentProviderRegistry(paths,[future]).Settings.Single().Enabled == false, "Generic provider selection did not persist.");
     }));
 }

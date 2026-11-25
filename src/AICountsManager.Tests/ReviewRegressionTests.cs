@@ -232,7 +232,6 @@ internal static partial class Program
 
     private static Task TrayProviderLimitsAsync() => InTemporaryStoreAsync(async paths =>
     {
-        using var service = CreateService(paths);
         var google = SampleAntigravity() with { Name = "Antigravity" };
         var claude = google with { Provider = ProviderIds.Claude, Name = "Equipo de Tecnología", ProfileId = "saved", IsActive = true,
             Quotas = [new("seven_day_opus", "Opus", "Semanal", 93, 10080, null),
@@ -241,10 +240,16 @@ internal static partial class Program
         var live = claude with { Name = "Terminal", ProfileId = null, IsActive = false };
         var cursor = google with { Provider = ProviderIds.Cursor, Name = "Cursor", Email = "c@demo.es",
             Quotas = [new("auto", "Cursor", "Auto", 91, 44640, null), new("cycle", "Cursor", "Ciclo", 43, 44640, null)] };
-        var state = SampleState() with { OtherAccounts = [cursor, inactive, live, claude, google] };
+        var future = google with { Provider = "future-client", Name = "Mi alias" };
+        using var service = new AICountsManagerService(paths, new FakeProcessController(false), new NoPollingAppServer(),
+            new FakeUsageClient(), false, new FakeQuotaProvider { Result = google }, additionalProviders:
+            [new FakeQuotaProvider { Id = cursor.Provider, Result = cursor }, new FakeQuotaProvider { Id = claude.Provider, Result = claude },
+             new FakeQuotaProvider { Id = future.Provider, Result = future }]);
+        var providers = service.CurrentProviders;
+        var state = SampleState() with { OtherAccounts = [inactive, live, claude, cursor, google] };
         var lines = service.BuildTrayTooltip(state).Split(Environment.NewLine);
-        Check(lines.SequenceEqual(["Personal · Sesión 65%", "Antigravity · Sesión 77%", "Equipo de Tecnología · Sesión 85%",
-            "Cursor · 57%"]), "Expected one primary quota per card title, without a heading or email substitution.");
+        Check(lines.SequenceEqual(["Personal · Sesión 65%", "Antigravity · Sesión 77%", "Cursor · 57%",
+            "Equipo de Tecnología · Sesión 85%"]), "Expected one unchanged primary quota per active account in Settings provider order.");
         var weeklyCodex = state.ActiveProfile with { Name = "Dpto_Tecno", SessionLimitNotApplicable = true, WeeklyRemainingPercent = 27 };
         var fullGoogle = google with { Quotas = [new("5h", "Gemini", "5 h", 0, 300, null), new("week", "Gemini", "Semanal", 15, 10080, null)] };
         var activeClaude = claude with { Quotas = [new("five_hour", "Claude", "5 h", 5, 300, null), new("seven_day", "Claude", "Semanal", 10, 10080, null)] };
@@ -259,17 +264,16 @@ internal static partial class Program
             "Disabling Codex lost a live session, displayed an inactive alias or revived an expired limit.");
         Check(service.BuildTrayTooltip(state with { OtherAccounts = [inactive, ProviderUsage.Unavailable(ProviderIds.Antigravity, "sin sesión"),
             cursor with { Status = "disconnected" }] }) == "AICountsManager", "A signed-out or inactive account appeared in the tray.");
-        var future = google with { Provider = "future-client", Name = "Mi alias" };
-        Check(TrayTooltip.Format(null, null, null, [future]) == "Mi alias · Sesión 77%",
+        Check(service.BuildTrayTooltip(state with { OtherAccounts = [future] }) == "Mi alias · Sesión 77%",
             "A registered provider with timed quotas needs no special tray integration.");
 
         var name = string.Concat(Enumerable.Repeat("e\u0301😀", 45)) + "\r\nextra\0line";
-        var packed = TrayTooltip.Format(name, 100, 100, [google with { Name = name }, claude with { Name = name }, cursor with { Name = name }]);
+        var packed = TrayTooltip.Format(providers, [google with { Name = name }, claude with { Name = name }, cursor with { Name = name }], name, 100, 100);
         using var icon = new System.Windows.Forms.NotifyIcon { Text = packed };
         var packedRows = icon.Text.Split(Environment.NewLine);
         var boundaries = System.Globalization.StringInfo.ParseCombiningCharacters(name);
         Check(icon.Text.Length <= 127 && packedRows.Length == 4 &&
-            packedRows.Select(row => row.Split(" · ")[1]).SequenceEqual(["Sesión 100%", "Sesión 77%", "Sesión 85%", "57%"]) &&
+            packedRows.Select(row => row.Split(" · ")[1]).SequenceEqual(["Sesión 100%", "Sesión 77%", "57%", "Sesión 85%"]) &&
             packedRows.All(row => !row.Contains('\0') && boundaries.Contains(row.IndexOf('…'))),
             "The native tooltip dropped a provider, split a name into lines or truncated a percentage.");
     });
