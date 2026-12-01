@@ -46,8 +46,8 @@ internal static partial class Program
         Check(WindowsAntigravityCredentials.Parse(System.Text.Encoding.UTF8.GetBytes(current.ToJsonString()))?.AuthMethod == "consumer",
             "Credential parsing discarded the provider's account type.");
 
-        var calls = new List<string>(); var mergeHandler = new CloudHandler(); using var mergeHttp = new HttpClient(mergeHandler);
-        mergeHandler.Reply = r =>
+        var calls = new List<string>(); var partialHandler = new CloudHandler(); using var partialHttp = new HttpClient(partialHandler);
+        partialHandler.Reply = r =>
         {
             if (!r.RequestUri!.AbsolutePath.EndsWith("retrieveUserQuotaSummary")) return JsonResponse(new JsonObject());
             calls.Add(r.RequestUri.Host);
@@ -59,13 +59,54 @@ internal static partial class Program
             }
             return JsonResponse(payload);
         };
-        var merged = await new AntigravityCloudProvider(new CloudCredentials(), mergeHttp).ReadAsync(new CurrentQuotaRequest(), default);
-        Check(calls.SequenceEqual(["daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com"])
-            && merged.Quotas.Count == 5, "Fallback lost a missing window or Argon.");
-        Check(merged.Quotas.Single(q => q.Id == "gemini-weekly") is { UsedPercent: 0 } weekly && weekly.ResetsAt == reset,
-            "Fallback replaced the preferred host's valid zero-consumption window.");
-        Check(Math.Abs(merged.Quotas.Single(q => q.Id == "gemini-5h").UsedPercent!.Value - 60) < .00001,
-            "Fallback did not fill an unknown window.");
+        var partial = await new AntigravityCloudProvider(new CloudCredentials(), partialHttp).ReadAsync(new CurrentQuotaRequest(), default);
+        Check(calls.SequenceEqual(["daily-cloudcode-pa.googleapis.com"]) && partial.Quotas.Count == 4,
+            "A partial but usable summary pulled in another deployment's quotas.");
+        Check(partial.Quotas.Single(q => q.Id == "gemini-weekly") is { UsedPercent: 0 } weekly && weekly.ResetsAt == reset,
+            "The preferred host's valid full window or its reset was lost.");
+        Check(partial.Quotas.Single(q => q.Id == "gemini-5h") is { UsedPercent: null, ResetsAt: null },
+            "A missing session was filled with an unrelated balance or reset.");
+    }
+
+    private static async Task AntigravityHubQuotasAsync()
+    {
+        var weeklyReset = DateTimeOffset.UtcNow.AddDays(6).ToUnixTimeSeconds();
+        var sessionReset = DateTimeOffset.UtcNow.AddHours(2).ToUnixTimeSeconds();
+        var handler = new CloudHandler();
+        using var http = new HttpClient(handler);
+        handler.Reply = request =>
+        {
+            if (!request.RequestUri!.AbsolutePath.EndsWith("retrieveUserQuotaSummary")) return JsonResponse(new JsonObject());
+            if (!request.RequestUri.Host.StartsWith("daily-"))
+                return JsonResponse(HostQuota(1, DateTimeOffset.UtcNow.AddDays(7).ToUnixTimeSeconds()));
+            var payload = HostQuota(.99224764, weeklyReset);
+            var groups = payload["response"]!["groups"]!.AsArray();
+            groups.RemoveAt(2); // This account has no independent Argon quota.
+            var arch = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.Arm64 ? "arm64" : "amd64";
+            if (request.Headers.NonValidated["User-Agent"].ToString() != $"antigravity/hub/2.25.0 windows/{arch}")
+                groups.RemoveAt(0); // Google omits Gemini for the older client identity.
+            else
+            {
+                var gemini = groups[0]!["buckets"]!;
+                gemini[0]!["remainingFraction"] = .9995832;
+                gemini[1]!["remainingFraction"] = .99833274;
+                gemini[1]!["resetTime"] = DateTimeOffset.FromUnixTimeSeconds(sessionReset).ToString("O");
+            }
+            return JsonResponse(payload);
+        };
+        var provider = new AntigravityCloudProvider(new CloudCredentials(), http);
+        for (var i = 0; i < 2; i++)
+        {
+            var reading = await provider.ReadAsync(new CurrentQuotaRequest(), default);
+            var weekly = reading.Quotas.Single(q => q.Id == "gemini-weekly");
+            var session = reading.Quotas.Single(q => q.Id == "gemini-5h");
+            Check(reading.Status == "ok" && weekly.UsedPercent is > .041 and < .042 && weekly.ResetsAt == weeklyReset
+                && session.UsedPercent is > .166 and < .167 && session.ResetsAt == sessionReset,
+                "Gemini returned an unused window or a moving reset instead of the Hub meters.");
+            Check(reading.Quotas.Count == 4 && reading.Quotas.Single(q => q.Id == "3p-weekly").UsedPercent is > .77 and < .78,
+                "Gemini and the partner quota were not taken from the same authoritative summary.");
+        }
+        Check(handler.Quotas == 2 && handler.Refreshes == 0, "Reading four valid meters required additional quota or login requests.");
     }
 
     private static async Task AntigravityHostFallbackAsync()
@@ -77,6 +118,12 @@ internal static partial class Program
             var read = await new AntigravityCloudProvider(new CloudCredentials(), http).ReadAsync(new CurrentQuotaRequest(), default);
             Check(read.Status == "ok" && handler.Refreshes == 0 && handler.Quotas == 2, "Host-specific failure prevented fallback or rotated credentials.");
         }
+        var empty = new CloudHandler { Reply = r => r.RequestUri!.Host.StartsWith("daily-")
+            ? JsonResponse(new JsonObject { ["groups"] = new JsonArray() }) : JsonResponse(QuotaPayload()) };
+        using var emptyHttp = new HttpClient(empty);
+        var recovered = await new AntigravityCloudProvider(new CloudCredentials(), emptyHttp).ReadAsync(new CurrentQuotaRequest(), default);
+        Check(recovered.Status == "ok" && recovered.Quotas.Count == 5 && recovered.Quotas.All(q => q.UsedPercent == 25)
+            && empty.Quotas == 2 && empty.Refreshes == 0, "Empty primary summary prevented a complete fallback.");
         var limited = new CloudHandler { Reply = _ => new(HttpStatusCode.TooManyRequests) }; using var limitedHttp = new HttpClient(limited);
         Check((await new AntigravityCloudProvider(new CloudCredentials(), limitedHttp).ReadAsync(new CurrentQuotaRequest(), default)).HttpStatus == 429
             && limited.Quotas == 1 && limited.Refreshes == 0, "429 triggered requests to the other deployment.");

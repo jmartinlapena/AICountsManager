@@ -59,9 +59,9 @@ internal sealed class AntigravityQuotaProvider(IAntigravityConnection connection
     ];
     private static string? String(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) && !string.IsNullOrWhiteSpace(s) ? s[..Math.Min(s.Length, 160)] : null;
     internal static List<ProviderQuota> EmptyQuotas() => Specs.Select(s => new ProviderQuota(s.Id, s.Group, s.Label, null, s.Minutes, null)).ToList();
-    internal static IReadOnlyList<ProviderQuota>? ParseSummary(JsonNode? root)
+    internal static List<ProviderQuota>? ParseSummary(JsonNode? root)
     {
-        if ((root?["response"] ?? root)?["groups"] is not JsonArray groups) return null;
+        if (root is not JsonObject obj || (obj["response"] ?? obj) is not JsonObject summary || summary["groups"] is not JsonArray groups) return null;
         var values = EmptyQuotas();
         var buckets = groups.OfType<JsonObject>().Where(g => String(g["displayName"]) != "Gemini 4 Argon")
             .SelectMany(g => (g["buckets"] as JsonArray ?? []).OfType<JsonObject>()).ToArray();
@@ -75,7 +75,7 @@ internal sealed class AntigravityQuotaProvider(IAntigravityConnection connection
             .SelectMany(g => (g["buckets"] as JsonArray ?? []).OfType<JsonObject>()).Where(b => String(b["window"]) == "weekly").ToArray();
         if (argon.Length == 1 && String(argon[0]["bucketId"]) is { } id && !Specs.Any(s => s.Id == id) && Fraction(argon[0]) is not null)
             values.Add(Quota(argon[0], id, "Gemini 4 Argon", "Semanal", 10080));
-        return values;
+        return values.Any(q => q.UsedPercent.HasValue) ? values : null;
     }
     private static double? Fraction(JsonObject bucket)
     {

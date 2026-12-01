@@ -66,6 +66,9 @@ internal sealed class AntigravityCloudProvider(IAntigravityCredentials credentia
 {
     public string Id => ProviderIds.Antigravity;
     public bool AcceptsSavedCredentials => false;
+    // Cloud Code selects the Hub quota catalog from the full client identifier.
+    private static readonly string HubUserAgent = "antigravity/hub/2.25.0 windows/"
+        + (RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "amd64");
     private string? _fingerprint, _access, _plan;
     private DateTimeOffset _expiry;
     private readonly SemaphoreSlim _gate = new(1);
@@ -103,7 +106,28 @@ internal sealed class AntigravityCloudProvider(IAntigravityCredentials credentia
                 if (quotas.Status is 401 or 403) return Missing(QuotaFailure.Authentication) with { HttpStatus = quotas.Status };
                 if (quotas.Status == 429) return Missing("Google ha limitado las consultas. Espera antes de actualizar.") with { HttpStatus = 429, RetryAfterSeconds = 60 };
                 if (quotas.Values is null) return Missing(QuotaFailure.FromStatus(quotas.Status)) with { HttpStatus = quotas.Status };
-                if (_plan is null)
+                var windows = quotas.Values;
+                if (localFallback is not null && (windows.Count <= AntigravityQuotaProvider.Specs.Length || windows.Any(q => q.UsedPercent is null))
+                    && (hasRichLocalClient?.Invoke() ?? true))
+                {
+                    using var localDeadline = CancellationTokenSource.CreateLinkedTokenSource(token); localDeadline.CancelAfter(TimeSpan.FromSeconds(2));
+                    try
+                    {
+                        var local = await localFallback.ReadAsync(request, localDeadline.Token).ConfigureAwait(false);
+                        if (local.Status == "ok" && string.Equals(local.Email, credential.Email, StringComparison.OrdinalIgnoreCase))
+                        {
+                            foreach (var quota in local.Quotas.Where(q => q.UsedPercent.HasValue))
+                            {
+                                var i = windows.FindIndex(q => q.Id == quota.Id);
+                                if (i < 0) windows.Add(quota);
+                                else if (windows[i].UsedPercent is null) windows[i] = quota;
+                            }
+                        }
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested) { }
+                }
+                var hasQuota = windows.Any(q => q.UsedPercent.HasValue);
+                if (hasQuota && _plan is null)
                 {
                     try
                     {
@@ -113,21 +137,11 @@ internal sealed class AntigravityCloudProvider(IAntigravityCredentials credentia
                     }
                     catch (Exception ex) when (ex is HttpRequestException or IOException or System.Text.Json.JsonException || ex is OperationCanceledException && !token.IsCancellationRequested) { }
                 }
-                if (quotas.Values.Count < 5 && localFallback is not null && (hasRichLocalClient?.Invoke() ?? true))
-                {
-                    using var localDeadline = CancellationTokenSource.CreateLinkedTokenSource(token); localDeadline.CancelAfter(TimeSpan.FromSeconds(2));
-                    try
-                    {
-                        var local = await localFallback.ReadAsync(request, localDeadline.Token).ConfigureAwait(false);
-                        if (local.Status == "ok" && string.Equals(local.Email, credential.Email, StringComparison.OrdinalIgnoreCase))
-                            quotas.Values = quotas.Values.Concat(local.Quotas.Where(q => !quotas.Values.Any(c => c.Id == q.Id))).ToArray();
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested) { }
-                }
                 if (credentials.Read()?.Fingerprint != credential.Fingerprint)
                 { _fingerprint = _access = _plan = null; return Missing("La sesión de Antigravity cambió durante la consulta. Actualiza de nuevo."); }
                 return new(Id, AuthHash.Bytes(Encoding.UTF8.GetBytes(credential.Email.ToLowerInvariant())), credential.Name, credential.Email,
-                    _plan, DateTimeOffset.UtcNow.ToString("O"), "ok", null, quotas.Values);
+                    _plan, hasQuota ? DateTimeOffset.UtcNow.ToString("O") : null, hasQuota ? "ok" : "error",
+                    hasQuota ? null : "Google no ha devuelto cuotas de Antigravity para esta cuenta.", windows);
             }
             catch (CloudAuthException) { return Missing(QuotaFailure.Authentication) with { HttpStatus = 401 }; }
             catch (Exception ex) when (ex is HttpRequestException or IOException or System.Text.Json.JsonException or InvalidOperationException)
@@ -158,9 +172,9 @@ internal sealed class AntigravityCloudProvider(IAntigravityCredentials credentia
             ? ["cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com"]
             : ["daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com"];
 
-    private async Task<(int Status, IReadOnlyList<ProviderQuota>? Values)> ReadQuotas(string? authMethod, CancellationToken token)
+    private async Task<(int Status, List<ProviderQuota>? Values)> ReadQuotas(string? authMethod, CancellationToken token)
     {
-        List<ProviderQuota>? values = null;
+        var emptySummary = false;
         int? refusal = null;
         int? failureStatus = null;
         Exception? transportFailure = null;
@@ -175,24 +189,24 @@ internal sealed class AntigravityCloudProvider(IAntigravityCredentials credentia
             if (response.Status is 401 or 403) { refusal ??= response.Status; continue; }
             if (response.Status != 200) { failureStatus ??= response.Status; continue; }
             var parsed = AntigravityQuotaProvider.ParseSummary(response.Json);
-            if (parsed is null) continue;
-            values ??= [];
-            foreach (var quota in parsed)
-            {
-                var i = values.FindIndex(q => q.Id == quota.Id);
-                if (i < 0) values.Add(quota);
-                else if (values[i].UsedPercent is null && quota.UsedPercent is not null) values[i] = quota;
-            }
-            if (values.Count >= 5 && values.All(q => q.UsedPercent is not null)) break;
+            // The other deployment may return full balances with resets relative to request time.
+            // Keep each usable summary intact, including genuinely absent or shared windows.
+            if (parsed is not null) return (200, parsed);
+            emptySummary = true;
         }
-        if (values is null && refusal is null && failureStatus is null && transportFailure is not null) throw transportFailure;
-        return (values is null ? refusal ?? failureStatus ?? 503 : 200, values);
+        if (emptySummary) return (200, AntigravityQuotaProvider.EmptyQuotas());
+        if (refusal is null && failureStatus is null && transportFailure is not null) throw transportFailure;
+        return (refusal ?? failureStatus ?? 503, null);
     }
     private async Task<(int Status, JsonNode? Json)> Post(string url, HttpContent content, bool bearer, CancellationToken token)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = content };
-        request.Headers.UserAgent.ParseAdd("antigravity/2.25.0 (aidev_client; os_type=windows; arch=amd64)");
-        if (bearer) request.Headers.Authorization = new("Bearer", _access);
+        if (bearer)
+        {
+            request.Headers.Authorization = new("Bearer", _access);
+            // The Hub product has two slashes, which the typed .NET UserAgent parser rejects.
+            request.Headers.TryAddWithoutValidation("User-Agent", HubUserAgent);
+        }
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode) return ((int)response.StatusCode, null);
         if (response.Content.Headers.ContentLength > 1048576) throw new IOException();

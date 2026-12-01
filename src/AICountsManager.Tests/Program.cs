@@ -119,6 +119,7 @@ internal static partial class Program
         ("Claude mismatched Desktop and terminal identities are preserved", ClaudeMixedIdentityAsync),
         ("Claude accounts share add menu and ordering without touching open Codex", ClaudeAccountsUiAsync),
         ("Antigravity host selection keeps active consumer and business quotas", AntigravityHostSelectionAsync),
+        ("Antigravity Hub quotas keep the real Gemini balance and reset on repeated reads", AntigravityHubQuotasAsync),
         ("Antigravity host failures preserve fallback and Retry-After", AntigravityHostFallbackAsync),
         ("quota reset notices distinguish expired, unused and rounded readings", QuotaResetStatesAsync),
         ("quota reset badges are shared, static and update across provider cards", QuotaResetUiAsync),

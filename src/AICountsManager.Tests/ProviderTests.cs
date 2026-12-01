@@ -42,7 +42,9 @@ internal static partial class Program
         ((JsonArray)groups[2]!["buckets"]!).Add(groups[2]!["buckets"]![0]!.DeepClone());
         Check(AntigravityQuotaProvider.ParseSummary(data)!.Count == 4, "Ambiguous Argon inferred.");
         Check(AntigravityQuotaProvider.ParseSummary(JsonNode.Parse("{}")) is null, "Unsupported endpoint appeared supported.");
-        Check(AntigravityQuotaProvider.ParseSummary(JsonNode.Parse("{\"groups\":[]}"))!.All(q => q.UsedPercent is null), "Empty summary invented quota.");
+        Check(AntigravityQuotaProvider.ParseSummary(JsonNode.Parse("{\"groups\":[]}")) is null
+            && AntigravityQuotaProvider.ParseSummary(JsonNode.Parse("{\"response\":[]}")) is null,
+            "An empty or unsupported summary appeared to contain measured quotas.");
         return Task.CompletedTask;
     }
     private sealed class FakeAntigravityConnection : IAntigravityConnection

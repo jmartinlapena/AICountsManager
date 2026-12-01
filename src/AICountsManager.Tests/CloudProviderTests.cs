@@ -57,13 +57,25 @@ internal static partial class Program
         var read = await provider.ReadAsync(new CurrentQuotaRequest(), default);
         Check(read.Status == "ok" && read.Quotas.Count == 5 && read.Email == "a@example.test" && handler.Refreshes == 0, "Direct query required app or refreshed valid token.");
         var local = new FakeQuotaProvider { Result = SampleAntigravity() with { Email = "a@example.test" } };
-        handler.Reply = _ => { var payload = QuotaPayload(); ((JsonArray)payload["response"]!["groups"]!).RemoveAt(2); return JsonResponse(payload); };
+        handler.Reply = _ =>
+        {
+            var payload = QuotaPayload();
+            var groups = payload["response"]!["groups"]!.AsArray();
+            groups.RemoveAt(2);
+            groups[0]!["buckets"]![1]!["remainingFraction"] = null;
+            return JsonResponse(payload);
+        };
         var directOnly = new AntigravityCloudProvider(credentials, http, local, () => false);
         Check((await directOnly.ReadAsync(new CurrentQuotaRequest(), default)).Quotas.Count == 4 && local.Calls == 0, "Direct query started unnecessary local discovery.");
         var enriched = new AntigravityCloudProvider(credentials, http, local, () => true);
-        Check((await enriched.ReadAsync(new CurrentQuotaRequest(), default)).Quotas.Count == 5, "Confirmed same-session extra quota lost.");
+        var sameAccount = await enriched.ReadAsync(new CurrentQuotaRequest(), default);
+        Check(sameAccount.Quotas.Count == 5 && sameAccount.Quotas.Single(q => q.Id == "gemini-weekly").UsedPercent == 25
+            && sameAccount.Quotas.Single(q => q.Id == "gemini-5h") == local.Result.Quotas.Single(q => q.Id == "gemini-5h"),
+            "Confirmed local session did not fill just the missing quota and its reset.");
         local.Result = local.Result with { Email = "different@example.test" };
-        Check((await enriched.ReadAsync(new CurrentQuotaRequest(), default)).Quotas.Count == 4, "Local enrichment mixed accounts.");
+        var otherAccount = await enriched.ReadAsync(new CurrentQuotaRequest(), default);
+        Check(otherAccount.Quotas.Count == 4 && otherAccount.Quotas.Single(q => q.Id == "gemini-5h").UsedPercent is null,
+            "Local enrichment mixed accounts.");
         handler.Reply = _ => JsonResponse(QuotaPayload());
         credentials.Value = credentials.Value! with { Fingerprint = "expired", Expiry = DateTimeOffset.UtcNow.AddHours(-1) };
         handler.Reply = request => request.RequestUri!.Host == "oauth2.googleapis.com" ? JsonResponse(new JsonObject { ["access_token"] = "refreshed", ["expires_in"] = 3600 }) : JsonResponse(QuotaPayload());
@@ -91,7 +103,9 @@ internal static partial class Program
         };
         Check((await provider.ReadAsync(new CurrentQuotaRequest(), default)).Status == "ok" && handler.Refreshes == 1, "401 did not refresh once.");
         handler.Reply = _ => JsonResponse(new JsonObject { ["groups"] = new JsonArray() });
-        Check((await provider.ReadAsync(new CurrentQuotaRequest(), default)).Quotas.All(q => q.UsedPercent is null), "Missing quotas became zero usage.");
+        var empty = await provider.ReadAsync(new CurrentQuotaRequest(), default);
+        Check(empty.Status == "error" && !empty.Fresh && empty.CheckedAt is null && empty.Identity is not null
+            && empty.Quotas.All(q => q.UsedPercent is null), "An empty authenticated result claimed fresh usage or lost its account.");
     }
     private static Task ProviderModelIsolationAsync()
     {

@@ -40,6 +40,7 @@ internal static partial class Program
             nameof(UnifiedOrderPersistsAsync),
             nameof(UnifiedOrderUiAsync),
             nameof(CloudQuotaAsync),
+            nameof(AntigravityHubQuotasAsync),
             nameof(CloudFailuresAsync),
             nameof(ProviderModelIsolationAsync),
             nameof(AntigravityQuotaParsingAsync),
@@ -83,6 +84,7 @@ internal static partial class Program
         ],
         ["reset"] = [
             nameof(AntigravityHostSelectionAsync),
+            nameof(AntigravityHubQuotasAsync),
             nameof(AntigravityHostFallbackAsync),
             nameof(QuotaResetStatesAsync),
             nameof(QuotaResetUiAsync),
