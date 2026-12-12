@@ -73,7 +73,7 @@ internal sealed class AntigravityCloudProvider(IAntigravityCredentials credentia
     private DateTimeOffset _expiry;
     private readonly SemaphoreSlim _gate = new(1);
     internal static IQuotaProvider Create() => new AntigravityCloudProvider(new WindowsAntigravityCredentials(),
-        new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(10) },
+        new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) { Timeout = TimeSpan.FromSeconds(10) },
         new AntigravityQuotaProvider(new WindowsAntigravityConnection()), HasStandaloneClient);
     private static bool HasStandaloneClient()
     {
@@ -93,6 +93,13 @@ internal sealed class AntigravityCloudProvider(IAntigravityCredentials credentia
                 _fingerprint = _access = _plan = null;
                 return localFallback is null ? Missing("Inicia sesión en Antigravity una vez para habilitar la consulta directa.") : await localFallback.ReadAsync(request, token).ConfigureAwait(false);
             }
+            var identity = AuthHash.Bytes(Encoding.UTF8.GetBytes(credential.Email.ToLowerInvariant()));
+            ProviderUsage Failure(string message, int? status = null, int? retry = null)
+            {
+                var sameAccount = credentials.Read()?.Fingerprint == credential.Fingerprint;
+                return Missing(message) with { Identity = sameAccount ? identity : null,
+                    HttpStatus = status, RetryAfterSeconds = retry };
+            }
             if (_fingerprint != credential.Fingerprint)
             { _fingerprint = credential.Fingerprint; _access = credential.Access; _expiry = credential.Expiry; _plan = null; }
             try
@@ -103,9 +110,8 @@ internal sealed class AntigravityCloudProvider(IAntigravityCredentials credentia
                 var quotas = await ReadQuotas(credential.AuthMethod, token).ConfigureAwait(false);
                 if (quotas.Status is 401 or 403 && !refreshed)
                 { await Refresh(credential, token).ConfigureAwait(false); quotas = await ReadQuotas(credential.AuthMethod, token).ConfigureAwait(false); }
-                if (quotas.Status is 401 or 403) return Missing(QuotaFailure.Authentication) with { HttpStatus = quotas.Status };
-                if (quotas.Status == 429) return Missing("Google ha limitado las consultas. Espera antes de actualizar.") with { HttpStatus = 429, RetryAfterSeconds = 60 };
-                if (quotas.Values is null) return Missing(QuotaFailure.FromStatus(quotas.Status)) with { HttpStatus = quotas.Status };
+                if (quotas.Status == 429) return Failure(QuotaFailure.Limited, 429, quotas.RetryAfter ?? 60);
+                if (quotas.Values is null) return Failure(QuotaFailure.FromStatus(quotas.Status), quotas.Status);
                 var windows = quotas.Values;
                 if (localFallback is not null && (windows.Count <= AntigravityQuotaProvider.Specs.Length || windows.Any(q => q.UsedPercent is null))
                     && (hasRichLocalClient?.Invoke() ?? true))
@@ -139,14 +145,15 @@ internal sealed class AntigravityCloudProvider(IAntigravityCredentials credentia
                 }
                 if (credentials.Read()?.Fingerprint != credential.Fingerprint)
                 { _fingerprint = _access = _plan = null; return Missing("La sesión de Antigravity cambió durante la consulta. Actualiza de nuevo."); }
-                return new(Id, AuthHash.Bytes(Encoding.UTF8.GetBytes(credential.Email.ToLowerInvariant())), credential.Name, credential.Email,
+                return new(Id, identity, credential.Name, credential.Email,
                     _plan, hasQuota ? DateTimeOffset.UtcNow.ToString("O") : null, hasQuota ? "ok" : "error",
                     hasQuota ? null : "Google no ha devuelto cuotas de Antigravity para esta cuenta.", windows);
             }
-            catch (CloudAuthException) { return Missing(QuotaFailure.Authentication) with { HttpStatus = 401 }; }
+            catch (CloudAuthException) { return Failure(QuotaFailure.Authentication, 401); }
+            catch (CloudRateLimitException ex) { return Failure(QuotaFailure.Limited, 429, ex.Seconds); }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested) { return Failure(QuotaFailure.Timeout); }
             catch (Exception ex) when (ex is HttpRequestException or IOException or System.Text.Json.JsonException or InvalidOperationException)
-            { return Missing(QuotaFailure.FromException(ex)) with { HttpStatus = ex is HttpRequestException { StatusCode: { } status } ? (int)status : null,
-                RetryAfterSeconds = ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests } ? 60 : null }; }
+            { return Failure(QuotaFailure.FromException(ex), ex is HttpRequestException { StatusCode: { } status } ? (int)status : null); }
         }
         finally { _gate.Release(); }
     }
@@ -160,6 +167,7 @@ internal sealed class AntigravityCloudProvider(IAntigravityCredentials credentia
             ["client_id"] = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com",
             ["client_secret"] = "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", ["grant_type"] = "refresh_token", ["refresh_token"] = credential.Refresh
         }), false, token).ConfigureAwait(false);
+        if (response.Status == 429) throw new CloudRateLimitException(response.RetryAfter ?? 60);
         if (response.Status is >= 400 and < 500 && response.Status is not (408 or 429)) throw new CloudAuthException();
         if (response.Status != 200) throw new HttpRequestException("OAuth service refused the request.", null, (System.Net.HttpStatusCode)response.Status);
         if (response.Json?["access_token"] is not JsonValue access || !access.TryGetValue<string>(out var value) || string.IsNullOrEmpty(value)) throw new System.Text.Json.JsonException();
@@ -172,7 +180,7 @@ internal sealed class AntigravityCloudProvider(IAntigravityCredentials credentia
             ? ["cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com"]
             : ["daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com"];
 
-    private async Task<(int Status, List<ProviderQuota>? Values)> ReadQuotas(string? authMethod, CancellationToken token)
+    private async Task<(int Status, List<ProviderQuota>? Values, int? RetryAfter)> ReadQuotas(string? authMethod, CancellationToken token)
     {
         var emptySummary = false;
         int? refusal = null;
@@ -180,25 +188,25 @@ internal sealed class AntigravityCloudProvider(IAntigravityCredentials credentia
         Exception? transportFailure = null;
         foreach (var host in QuotaHosts(authMethod))
         {
-            (int Status, JsonNode? Json) response;
+            (int Status, JsonNode? Json, int? RetryAfter) response;
             try { response = await Post("https://" + host + "/v1internal:retrieveUserQuotaSummary", new StringContent("{}", Encoding.UTF8, "application/json"), true, token).ConfigureAwait(false); }
             catch (Exception ex) when (ex is HttpRequestException or IOException or System.Text.Json.JsonException
                 || ex is OperationCanceledException && !token.IsCancellationRequested) { transportFailure = ex; continue; }
             // A token may be valid only on its metered deployment. A 429 still stops the batch.
-            if (response.Status == 429) return (429, null);
+            if (response.Status == 429) return (429, null, response.RetryAfter);
             if (response.Status is 401 or 403) { refusal ??= response.Status; continue; }
             if (response.Status != 200) { failureStatus ??= response.Status; continue; }
             var parsed = AntigravityQuotaProvider.ParseSummary(response.Json);
             // The other deployment may return full balances with resets relative to request time.
             // Keep each usable summary intact, including genuinely absent or shared windows.
-            if (parsed is not null) return (200, parsed);
+            if (parsed is not null) return (200, parsed, null);
             emptySummary = true;
         }
-        if (emptySummary) return (200, AntigravityQuotaProvider.EmptyQuotas());
+        if (emptySummary) return (200, AntigravityQuotaProvider.EmptyQuotas(), null);
         if (refusal is null && failureStatus is null && transportFailure is not null) throw transportFailure;
-        return (refusal ?? failureStatus ?? 503, null);
+        return (refusal ?? failureStatus ?? 503, null, null);
     }
-    private async Task<(int Status, JsonNode? Json)> Post(string url, HttpContent content, bool bearer, CancellationToken token)
+    private async Task<(int Status, JsonNode? Json, int? RetryAfter)> Post(string url, HttpContent content, bool bearer, CancellationToken token)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = content };
         if (bearer)
@@ -208,15 +216,16 @@ internal sealed class AntigravityCloudProvider(IAntigravityCredentials credentia
             request.Headers.TryAddWithoutValidation("User-Agent", HubUserAgent);
         }
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode) return ((int)response.StatusCode, null);
+        if (!response.IsSuccessStatusCode) return ((int)response.StatusCode, null, ProviderHttp.RetrySeconds(response));
         if (response.Content.Headers.ContentLength > 1048576) throw new IOException();
         using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
         using var buffer = new MemoryStream(); var chunk = new byte[8192]; int count;
         while ((count = await stream.ReadAsync(chunk, token).ConfigureAwait(false)) > 0)
         { if (buffer.Length + count > 1048576) throw new IOException(); buffer.Write(chunk, 0, count); }
-        return ((int)response.StatusCode, JsonNode.Parse(buffer.ToArray()));
+        return ((int)response.StatusCode, JsonNode.Parse(buffer.ToArray()), null);
     }
     private sealed class CloudAuthException : Exception;
+    private sealed class CloudRateLimitException(int seconds) : Exception { public int Seconds { get; } = seconds; }
 }
 
 

@@ -2,7 +2,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="AICountsManager" Width="382" Height="650" WindowStyle="None"
         ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True" Background="Transparent"
-        FontFamily="Segoe UI" FontSize="12" Foreground="{DynamicResource Text}"
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="12" Foreground="{DynamicResource Text}"
         UseLayoutRounding="True" SnapsToDevicePixels="True">
   <Window.Resources>
     <!-- WPF displays this adorner for keyboard navigation. It does not change the control's layout. -->
@@ -71,7 +71,7 @@
     </Style>
     <Style x:Key="IconButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
       <Setter Property="Width" Value="30"/><Setter Property="Height" Value="30"/>
-      <Setter Property="Padding" Value="0"/><Setter Property="FontFamily" Value="Segoe Fluent Icons"/><Setter Property="FontSize" Value="14"/>
+      <Setter Property="Padding" Value="0"/><Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/><Setter Property="FontSize" Value="15"/>
     </Style>
     <Style TargetType="CheckBox">
       <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusCue}"/>
@@ -150,31 +150,30 @@
       </ControlTemplate></Setter.Value></Setter>
     </Style>
   </Window.Resources>
-  <Border x:Name="Shell" Background="{DynamicResource ShellTint}" Padding="14,12,14,10">
+  <Border x:Name="Shell" Background="{DynamicResource ShellTint}" Padding="13,11,13,10">
     <Grid>
       <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
       </Grid.RowDefinitions>
-      <Grid Margin="0,0,0,12">
+      <Grid x:Name="AppHeader" Margin="2,0,0,9">
         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <Viewbox Width="25" Height="25" Margin="2,0,10,0" AutomationProperties.Name="Icono de AICountsManager">
+        <Viewbox Width="23" Height="23" Margin="0,0,9,0" AutomationProperties.Name="Icono de AICountsManager">
           <Canvas Width="24" Height="24">
             <Path Data="M16,21 V19 C16,16.79 14.21,15 12,15 H6 C3.79,15 2,16.79 2,19 V21" Stroke="{DynamicResource Text}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
             <Path Data="M16,3.128 A4,4 0 0 1 16,10.872 M22,21 V19 C22,17.18 20.77,15.59 19,15.13" Stroke="{DynamicResource Text}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
             <Ellipse Canvas.Left="4" Canvas.Top="2" Width="10" Height="10" Stroke="{DynamicResource Text}" StrokeThickness="2"/>
           </Canvas>
         </Viewbox>
-        <TextBlock x:Name="TitleLabel" Grid.Column="1" Text="AICountsManager" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+        <TextBlock x:Name="TitleLabel" Grid.Column="1" Text="AICountsManager" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
         <Button x:Name="AddButton" Grid.Column="2" Content="&#xE710;" Style="{StaticResource IconButton}" AutomationProperties.Name="Añadir cuenta" Margin="0,0,3,0"/>
         <Button x:Name="RefreshButton" Grid.Column="3" Content="&#xE72C;" Style="{StaticResource IconButton}" AutomationProperties.Name="Actualizar todas las cuentas" Margin="0,0,3,0"/>
         <Button x:Name="SettingsButton" Grid.Column="4" Content="&#xE713;" Style="{StaticResource IconButton}" AutomationProperties.Name="Ajustes"/>
       </Grid>
-      <Grid Grid.Row="1" Margin="1,0,1,10">
-        <TextBlock x:Name="SectionLabel" Text="CUENTAS" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource Muted}"/>
-        <TextBlock x:Name="CountLabel" HorizontalAlignment="Right" FontSize="10" Foreground="{DynamicResource Muted}"/>
-        <Border x:Name="BusyBar" Height="2" VerticalAlignment="Bottom" Margin="0,0,0,-6" CornerRadius="1" Background="{DynamicResource Accent}" Visibility="Collapsed"/>
+      <Grid Grid.Row="1">
+        <TextBlock x:Name="SectionLabel" Text="Ajustes" Visibility="Collapsed" FontSize="15" FontWeight="SemiBold" Margin="2,0,0,8"/>
+        <Border x:Name="BusyBar" Height="2" VerticalAlignment="Bottom" Margin="0,0,0,3" CornerRadius="1" Background="{DynamicResource Accent}" Visibility="Collapsed"/>
       </Grid>
-      <ScrollViewer x:Name="AccountsScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,5,0" CanContentScroll="False">
+      <ScrollViewer x:Name="AccountsScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,2,0" CanContentScroll="False">
         <StackPanel x:Name="DashboardStack">
         <Border x:Name="WarningBanner" Visibility="Collapsed" CornerRadius="10" Padding="10,8" Margin="0,0,0,8" BorderThickness="1">
           <DockPanel>
@@ -182,6 +181,11 @@
             <TextBlock x:Name="WarningText" FontSize="10.5" TextWrapping="Wrap" VerticalAlignment="Center"/>
           </DockPanel>
         </Border>
+        <Grid x:Name="AccountsHeader" Margin="3,0,3,4" MinHeight="19">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <TextBlock Text="Cuentas" FontSize="14" VerticalAlignment="Center" FontWeight="SemiBold"/>
+          <TextBlock x:Name="CountLabel" Grid.Column="1" Margin="7,0,0,0" FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource Muted}"/>
+        </Grid>
         <StackPanel x:Name="AccountList"/>
         <StackPanel x:Name="EnrollmentPanel" Visibility="Collapsed" Margin="10,12">
           <TextBlock x:Name="EnrollmentLabel" TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource Muted}"/>
@@ -191,66 +195,65 @@
           <TextBlock x:Name="ClaudeEnrollmentLabel" TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource Muted}"/>
           <Button x:Name="CancelClaudeEnrollmentButton" Content="Cancelar alta de Claude" HorizontalAlignment="Left" Margin="0,8,0,0"/>
         </StackPanel>
-      <StackPanel x:Name="EmptyPanel" VerticalAlignment="Center" Visibility="Collapsed" Margin="16,18">
+      <StackPanel x:Name="EmptyPanel" VerticalAlignment="Center" Visibility="Collapsed" Margin="16,14,16,24">
+        <TextBlock Text="&#xE77B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Foreground="{DynamicResource Accent}" FontSize="26" TextAlignment="Center" Margin="0,0,0,8"/>
         <TextBlock Text="Tu primera cuenta" FontSize="16" FontWeight="SemiBold" TextAlignment="Center"/>
         <TextBlock Text="Añade una cuenta o activa un proveedor para ver tus cuotas y actividad." Foreground="{DynamicResource Muted}" TextAlignment="Center" TextWrapping="Wrap" Margin="0,6,0,12"/>
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-          <Button x:Name="EmptyAddButton" Content="Añadir cuenta" BorderThickness="1" Margin="0,0,8,0"/>
+        <WrapPanel HorizontalAlignment="Center">
+          <Button x:Name="EmptyAddButton" Content="Añadir cuenta" Foreground="{DynamicResource Accent}" Background="{DynamicResource Selected}" FontWeight="SemiBold" Margin="0,0,8,2"/>
           <Button x:Name="EmptySettingsButton" Content="Proveedores" BorderThickness="1"/>
-        </StackPanel>
+        </WrapPanel>
       </StackPanel>
         </StackPanel>
       </ScrollViewer>
-      <ScrollViewer x:Name="SettingsScroll" Grid.Row="2" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,5,0">
-        <StackPanel Margin="0,2,0,4">
-          <Border CornerRadius="11" Padding="12,10" Margin="0,0,0,8" Background="{DynamicResource CardBg}">
+      <ScrollViewer x:Name="SettingsScroll" Grid.Row="2" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,2,0">
+        <StackPanel Margin="0,0,0,3">
+          <Border CornerRadius="13" Padding="14,12" Margin="0,0,0,8" Background="{DynamicResource CardBg}">
             <StackPanel>
-              <TextBlock Text="Proveedores" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,10"/>
-              <StackPanel x:Name="ProviderToggles"/>
-              <TextBlock Text="Consulta todas las cuentas guardadas. Codex y Claude permiten cambiar de cuenta cuando su aplicación está cerrada." Foreground="{DynamicResource Muted}" FontSize="10.5" TextWrapping="Wrap" Margin="0,2,0,0"/>
+              <TextBlock Text="Proveedores" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,12"/>
+              <UniformGrid x:Name="ProviderToggles" Columns="2"/>
+              <TextBlock Text="Al desactivar un proveedor conservas sus cuentas." Foreground="{DynamicResource Muted}" FontSize="11" TextWrapping="Wrap"/>
             </StackPanel>
           </Border>
-          <Border CornerRadius="11" Padding="12,10" Margin="0,0,0,8" Background="{DynamicResource CardBg}">
+          <Border CornerRadius="13" Padding="14,12,14,8" Margin="0,0,0,8" Background="{DynamicResource CardBg}">
             <StackPanel>
-              <TextBlock Text="Orden de las cuentas" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,4"/>
-              <TextBlock Text="Usa las flechas. El orden se conserva al cambiar de cuenta." Foreground="{DynamicResource Muted}" FontSize="10.5" TextWrapping="Wrap" Margin="0,0,0,10"/>
+              <TextBlock Text="Orden de las cuentas" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,8"/>
               <StackPanel x:Name="OrderList"/>
             </StackPanel>
           </Border>
-          <Border CornerRadius="11" Padding="12,10" Margin="0,0,0,8" Background="{DynamicResource CardBg}">
+          <Border CornerRadius="13" Padding="14,12" Margin="0,0,0,8" Background="{DynamicResource CardBg}">
             <StackPanel>
-              <TextBlock Text="Sesiones" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,12"/>
-              <CheckBox x:Name="StrictToggle" Content="Verificar la sesión antes de abrir Codex"/>
-              <TextBlock Text="Comprueba la renovación al cambiar de cuenta. El cambio puede tardar unos segundos más." Foreground="{DynamicResource Muted}" FontSize="10.5" TextWrapping="Wrap" Margin="40,-6,0,14"/>
+              <TextBlock Text="Sesiones" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,12"/>
+              <CheckBox x:Name="StrictToggle" Content="Verificar al cambiar de cuenta en Codex"/>
+              <TextBlock Text="Puede tardar unos segundos." Foreground="{DynamicResource Muted}" FontSize="11" TextWrapping="Wrap" Margin="40,-6,0,14"/>
               <CheckBox x:Name="StartupToggle" Content="Iniciar AICountsManager con Windows" Margin="0"/>
             </StackPanel>
           </Border>
-          <Border CornerRadius="11" Padding="12,10" Margin="0,0,0,8" Background="{DynamicResource CardBg}">
+          <Border x:Name="StorageSection" CornerRadius="13" Padding="14,12" Margin="0,0,0,8" Background="{DynamicResource CardBg}">
             <StackPanel>
-              <TextBlock Text="Almacenamiento" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,6"/>
-              <TextBlock Text="Tus perfiles se conservan en este equipo." Foreground="{DynamicResource Muted}" FontSize="10.5" Margin="0,0,0,10"/>
-              <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                <Button x:Name="FolderButton" Content="Carpeta de datos" BorderThickness="1" Margin="0,0,8,0"/>
-                <Button x:Name="LogsButton" Content="Carpeta de logs" BorderThickness="1"/>
-              </StackPanel>
+              <TextBlock Text="Almacenamiento local" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,10"/>
+              <WrapPanel Orientation="Horizontal" Margin="0,0,0,6">
+                <Button x:Name="FolderButton" Content="Carpeta de datos" BorderThickness="1" Margin="0,0,8,2"/>
+                <Button x:Name="LogsButton" Content="Registros" BorderThickness="1"/>
+              </WrapPanel>
               <Button x:Name="FileModeButton" Content="Guardar sesiones en archivo" HorizontalAlignment="Left" BorderThickness="1"/>
             </StackPanel>
           </Border>
-          <TextBlock x:Name="SettingsSummary" FontSize="10" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" Margin="2,4,2,0"/>
+          <TextBlock x:Name="SettingsSummary" FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" Margin="3,4,3,0"/>
         </StackPanel>
       </ScrollViewer>
-      <Grid Grid.Row="3" Margin="0,10,0,0">
+      <Grid x:Name="Footer" Grid.Row="3" Margin="1,4,1,0">
         <Grid.RowDefinitions><RowDefinition Height="1"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <Border Background="{DynamicResource Line}"/>
         <Grid Grid.Row="1" Margin="1,9,1,0">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
           <StackPanel>
-            <TextBlock x:Name="FooterLabel" Text="Sin cuentas guardadas" FontSize="10.5"/>
-            <TextBlock x:Name="FooterUpdated" Text="Sin lecturas recientes" Foreground="{DynamicResource Muted}" FontSize="9.5" Margin="0,3,0,0"/>
+            <TextBlock x:Name="FooterLabel" Text="Sin cuentas guardadas" FontSize="11.5" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+            <TextBlock x:Name="FooterUpdated" Text="Sin lecturas recientes" Foreground="{DynamicResource Muted}" FontSize="10.5" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
           </StackPanel>
-          <StackPanel Grid.Column="1" HorizontalAlignment="Right">
-            <TextBlock Text="Próximo reset" Foreground="{DynamicResource Muted}" FontSize="9.5" HorizontalAlignment="Right"/>
-            <TextBlock x:Name="FooterReset" Text="—" FontSize="11" Margin="0,3,0,0" HorizontalAlignment="Right"/>
+          <StackPanel Grid.Column="1" Margin="5,0,0,0">
+            <TextBlock Text="Próximo reinicio" Foreground="{DynamicResource Muted}" FontSize="10.5" HorizontalAlignment="Right"/>
+            <TextBlock x:Name="FooterReset" Text="—" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0" TextAlignment="Right"/>
           </StackPanel>
         </Grid>
       </Grid>

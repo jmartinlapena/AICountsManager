@@ -6,7 +6,7 @@ internal sealed partial class AICountsManagerService
     internal AccountProviderRegistry AccountProviders => _accountProviders;
 
     private IAccountManager CreateCodexAccountProvider() => new ManagedAccountProvider(ProviderIds.Codex,
-        AccountCapabilities.Reauthenticate, () => _codexEnabled, () => PendingCodexName, ReadCodexAccounts,
+        AccountCapabilities.Reauthenticate, () => CodexEnabled, () => PendingCodexName, ReadCodexAccounts,
         SetCodexEnabledAsync, async (all, token) => { if (all) await RefreshAllCodexUsageAsync(null, token); else await RefreshActiveProfileAsync(token); }, new(
             async (name, token) => { await InitializeAsync(token); return await BeginCodexAccountCoreAsync(name, token); }, CancelCodexAccountCoreAsync,
             async (id, reauthenticate, token) =>
@@ -26,7 +26,7 @@ internal sealed partial class AICountsManagerService
             return new ProviderUsage(ProviderIds.Codex, p.IdentityFingerprint, p.Name, p.Email, u.PlanType, u.CheckedAt,
                 BuildStatus(u), u.Error, [new("session", "Codex", "Sesión · 5 h", u.Session.UsedPercent, u.Session.WindowDurationMins, u.Session.ResetsAt),
                     new("weekly", "Codex", "Semanal", u.Weekly.UsedPercent, u.Weekly.WindowDurationMins, u.Weekly.ResetsAt)],
-                u.HttpStatus, u.RetryAfterSeconds, u.SessionLimitNotApplicable, p.Name, string.Equals(active, p.Name, StringComparison.OrdinalIgnoreCase));
+                u.HttpStatus, u.RetryAfterSeconds, u.SessionLimitNotApplicable, p.Name, string.Equals(active, p.Name, StringComparison.OrdinalIgnoreCase), u.Resets);
         }).ToArray();
     }
 

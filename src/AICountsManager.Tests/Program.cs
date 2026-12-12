@@ -9,6 +9,44 @@ internal static partial class Program
 {
     private static readonly (string Name, Func<Task> Run)[] Tests =
     [
+        ("review keeps all accounts in order and includes them in the footer", ReviewAllAccountsAsync),
+        ("review shares translucent Windows color across the dashboard, accounts and settings", ReviewPanelMaterialAsync),
+        ("review keeps month, year and day selectors legible across accents and high contrast", ReviewCalendarSelectorsAsync),
+        ("review uses available saved sessions without bypassing Claude rate limits", ReviewClaudeClosedLimitsAsync),
+        ("review restores only meaningful Claude readings and dates inactive profiles after restart", ReviewClaudeReopenAsync),
+        ("review reads resets with Claude closed, retains missing data and respects a confirmed zero", ReviewClaudeClosedAsync),
+        ("review uses Desktop for expired Code and rejects organization changes", ReviewClaudeClosedFallbackAsync),
+        ("review runs a manual saved-account query after a concurrent live update", ReviewClaudeManualOverlapAsync),
+        ("review distinguishes missing, partial, cached and expired Claude resets", ReviewClaudeResetDisplayAsync),
+        ("review preserves known resets across incomplete cache layers", ReviewResetCachePriorityAsync),
+        ("review preserves quota positions and existing WPF controls on refresh", ReviewSharedMetersAsync),
+        ("review uses one clock for card countdowns, expired sessions and the footer", ReviewPanelClockAsync),
+        ("review reserves Claude enrollment names while another profile is renamed", ReviewClaudePendingNameAsync),
+        ("review removes obsolete Claude quota data while keeping managed backups", ReviewClaudeDeletionAsync),
+        ("review bounds optional Claude profile responses without bypassing identity checks", ReviewClaudeOptionalProfileAsync),
+        ("review honors rate limits from secondary Claude queries", ReviewClaudeProfileThrottleAsync),
+        ("review distinguishes a missing Codex history source from an observed zero", ReviewMissingCodexHistoryAsync),
+        ("review preserves the previous Cursor week when an event cannot be parsed", ReviewCursorBrokenEventAsync),
+        ("review hides previous Cursor history when a session changes during a failed request", ReviewCursorInterruptedIdentityAsync),
+        ("review detaches failed Cursor quota requests from a replaced session while honoring the wait", ReviewCursorQuotaSessionAsync),
+        ("review skips follow-up requests after the client replaces its session", ReviewClientFollowupAsync),
+        ("review rejects overlapping Cursor events when the reported total does not match", ReviewCursorOverlapAsync),
+        ("review recovers a malformed Cursor day from a new complete response", ReviewCursorNullCacheAsync),
+        ("review preserves an unreadable configuration and warns before enabling Codex", ReviewBrokenConfigAsync),
+        ("review fails closed on malformed provider preferences without blocking healthy providers", ReviewProviderPreferencesAsync),
+        ("review preserves a damaged Claude preference file on attempted activation", ReviewClaudePreferencesAsync),
+        ("review validates Codex toggles including legacy key styles", ReviewConfigSwitchesAsync),
+        ("review preserves a broken enrollment and keeps the remaining panel available", ReviewBrokenEnrollmentAsync),
+        ("review bounds both application logs", ReviewMainLogLimitAsync),
+        ("review keeps text actions readable with light and dark Windows accents", ReviewAccentContrastAsync),
+        ("review preserves the order of named Claude profiles across reloads", ReviewOrderRoundTripAsync),
+        ("review isolates malformed quota cache entries per account", ReviewCacheIsolationAsync),
+        ("review only uses visible accounts for the last reading", ReviewReadingsAsync),
+        ("review distinguishes expired and future readings from fresh usage", ReviewFreshnessAsync),
+        ("review bounds Codex responses without discarding valid quota metadata", ReviewBoundedHttpAsync),
+        ("review honors Antigravity Retry-After across provider reconnection", ReviewCloudBackoffAsync),
+        ("review avoids displaying another Antigravity identity during outages", ReviewCloudIdentityAsync),
+        ("review rejects invalid provider caches before rendering", ReviewProviderCacheShapeAsync),
         ("metrics cards fit their content and the sole provider remains collapsible", MetricsCompactAsync),
         ("metrics calendar distinguishes realistic daily totals across the retained history", MetricsHeatAsync),
         ("metrics distinguish partial coverage and handle retained cross-year periods", MetricsCoverageAsync),
@@ -225,8 +263,9 @@ internal static partial class Program
             return await ValidateLiveStoreReadOnlyAsync();
         }
 
+        var selectedTests = args is ["--review-tests"] ? SelectTestGroup("review") : Tests;
         var failures = 0;
-        foreach (var test in Tests)
+        foreach (var test in selectedTests)
         {
             try
             {
@@ -240,7 +279,7 @@ internal static partial class Program
             }
         }
 
-        Console.WriteLine($"{Tests.Length - failures}/{Tests.Length} tests passed");
+        Console.WriteLine($"{selectedTests.Length - failures}/{selectedTests.Length} tests passed");
         return failures == 0 ? 0 : 1;
     }
 

@@ -323,7 +323,7 @@ internal sealed class CodexAccountSwitcher
                 }
             }
 
-            _callbacks.Log($"Cambio completado a '{profileName}' ({AuthHash.Short(targetIdentityForRestart.Identity.Fingerprint)}).", null);
+            _callbacks.Log("Cambio de cuenta completado.", null);
             _callbacks.Changed();
             _usageGate.Release();
             usageGateHeld = false;
@@ -344,7 +344,7 @@ internal sealed class CodexAccountSwitcher
         }
         catch (Exception ex)
         {
-            _callbacks.Log($"Fallo cambiando al perfil '{profileName}'.", ex);
+            _callbacks.Log("Fallo al cambiar de perfil.", ex);
             try
             {
                 await _profiles.RecoverJournalAsync(cancellationToken);

@@ -3,40 +3,6 @@ using System.Text.Json;
 
 namespace AICountsManager;
 
-// Display metadata only. Provider grant identifiers are redemption handles and must not be persisted.
-internal sealed record AvailableReset(string Kind, string Label, string Scope, int Count,
-    DateTimeOffset? ExpiresAtUtc, bool ExpiryKnown = true, bool? UsableNow = null);
-
-internal sealed record ResetInventory(int? AvailableCount, IReadOnlyList<AvailableReset> Items,
-    DateTimeOffset CheckedAtUtc, string Status = "ok", bool DetailsComplete = true,
-    int? HttpStatus = null, int? RetryAfterSeconds = null)
-{
-    public static ResetInventory Unknown(DateTimeOffset now, int? status = null, int? retry = null) =>
-        new(null, [], now, "unknown", false, status, retry);
-    public ResetInventory Stale() => this with { Status = "stale" };
-    public IReadOnlyList<AvailableReset> ActiveItems(DateTimeOffset now) => (Items ?? [])
-        .Where(i => i is not null && i.Count is > 0 and <= 10000 && (i.ExpiresAtUtc is null || i.ExpiresAtUtc > now))
-        .OrderBy(i => i.ExpiresAtUtc ?? DateTimeOffset.MaxValue).Take(200).ToArray();
-    public int? CountAt(DateTimeOffset now) => AvailableCount is >= 0 and <= 10000
-        ? Math.Max(0, AvailableCount.Value - (Items ?? []).Where(i => i is not null && i.Count is > 0 and <= 10000
-            && i.ExpiresAtUtc <= now).Sum(i => i.Count)) : null;
-    public static ResetInventory? Merge(ResetInventory? reading, ResetInventory? previous) =>
-        reading is null || reading.Status == "unknown"
-            ? previous is not null ? previous.Stale() with { HttpStatus = reading?.HttpStatus, RetryAfterSeconds = reading?.RetryAfterSeconds } : reading
-            : reading;
-    public static ResetInventory? ReadCache(JsonElement value)
-    {
-        try
-        {
-            var result = value.Deserialize<ResetInventory>();
-            return result is { Items.Count: <= 200 } && (result.AvailableCount is null or >= 0 and <= 10000)
-                && result.Status is "ok" or "stale" or "unknown" or "unsupported" && result.Items.All(i => i is not null && i.Count is > 0 and <= 10000
-                && i.Label is { Length: <= 120 } && i.Scope is { Length: <= 200 }) ? result : null;
-        }
-        catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException) { return null; }
-    }
-}
-
 internal static class ResetInventoryParser
 {
     private static int? Count(JsonElement value) => value.ValueKind == JsonValueKind.Number

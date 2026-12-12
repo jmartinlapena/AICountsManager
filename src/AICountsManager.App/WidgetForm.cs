@@ -13,13 +13,15 @@ namespace AICountsManager;
 // The tray remains WinForms; WPF owns only the translucent, DPI-independent flyout.
 internal sealed class WidgetForm : IDisposable
 {
-    private readonly AICountsManagerService _service;
+    private readonly IWidgetService _service;
     private readonly W.Window _window;
-    private readonly UiTheme? _fixedTheme;
+    private UiTheme? _fixedTheme;
     private UiTheme _theme;
     private readonly Dictionary<string, AccountRow> _rows = new(StringComparer.OrdinalIgnoreCase);
     private readonly Threading.DispatcherTimer _clock;
     private DashboardState? _state;
+    // Keep countdowns aligned across all rows, filtered totals and theme repaints.
+    private DateTimeOffset _displayedAt;
     private readonly ProviderOverview _overview;
     private readonly Dictionary<string, CurrentProviderCard> _externalRows = new();
     private readonly C.ContextMenu _addMenu = new();
@@ -44,7 +46,7 @@ internal sealed class WidgetForm : IDisposable
     internal bool AcrylicEnabled { get; private set; }
     private T Find<T>(string name) where T : W.FrameworkElement => (T)_window.FindName(name);
 
-    public WidgetForm(AICountsManagerService service, UiTheme? theme = null, bool startClock = true, Func<DateOnly>? metricsDate = null)
+    public WidgetForm(IWidgetService service, UiTheme? theme = null, bool startClock = true, Func<DateOnly>? metricsDate = null)
     {
         _clockEnabled = startClock;
         _service = service; _fixedTheme = theme; _theme = theme ?? UiTheme.Read();
@@ -74,7 +76,7 @@ internal sealed class WidgetForm : IDisposable
             {
                 if (!_applying) await RunAsync(async () => { await _service.SetCurrentProviderEnabledAsync(provider.Id, toggle.IsChecked == true); UpdateHistoryPanels(_service.History); return "Proveedor actualizado."; });
             };
-            _providerToggles.Add(provider.Id, toggle); Find<C.StackPanel>("ProviderToggles").Children.Add(toggle);
+            _providerToggles.Add(provider.Id, toggle); Find<C.Panel>("ProviderToggles").Children.Add(toggle);
         }
         _historyTimer = new Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
         _historyTimer.Tick += async (_, _) => { _historyTimer.Stop(); if (Visible) await UpdateHistoryAsync(); };
@@ -119,8 +121,8 @@ internal sealed class WidgetForm : IDisposable
         };
         Click("RefreshButton", async () => await RefreshAsync());
         Click("SettingsButton", () => ShowSettings(!_settingsVisible));
-        Click("CancelClaudeEnrollmentButton", async () => await RunAsync(async () => { await _service.CancelClaudeAccountAsync(); return "Alta terminada. Sesiones conservadas."; }));
-        Click("CancelEnrollmentButton", async () => await RunAsync(async () => { await _service.CancelCodexAccountAsync(); return "Alta terminada. Sesiones conservadas."; }));
+        Click("CancelClaudeEnrollmentButton", async () => await RunAsync(async () => { await _service.CancelProviderAccountAsync(ProviderIds.Claude); return "Alta terminada. Sesiones conservadas."; }));
+        Click("CancelEnrollmentButton", async () => await RunAsync(async () => { await _service.CancelProviderAccountAsync(ProviderIds.Codex); return "Alta terminada. Sesiones conservadas."; }));
         Click("AddButton", () => { _addMenu.PlacementTarget = Find<C.Button>("AddButton"); _addMenu.IsOpen = true; });
         Click("EmptyAddButton", () => { _addMenu.PlacementTarget = Find<C.Button>("EmptyAddButton"); _addMenu.IsOpen = true; });
         Click("EmptySettingsButton", () => ShowSettings(true));
@@ -177,6 +179,12 @@ internal sealed class WidgetForm : IDisposable
         });
         return IntPtr.Zero;
     }
+    internal void SetTheme(UiTheme? theme)
+    {
+        _fixedTheme = theme;
+        _theme = theme ?? UiTheme.Read();
+        ApplyTheme();
+    }
     private void ApplyTheme()
     {
         if (_source is not null)
@@ -187,6 +195,8 @@ internal sealed class WidgetForm : IDisposable
         _window.Background = AcrylicEnabled ? M.Brushes.Transparent : UiTheme.Brush(_theme.Base);
         _theme.Apply(_window.Resources, AcrylicEnabled);
         foreach (var row in _rows.Values) row.SetTheme(_theme);
+        if (_state is not null) UpdateWarningBanner(_state);
+        if (_settingsVisible) UpdateOrderList();
         _overview.SetTheme(_theme, render: Visible && !_settingsVisible);
         foreach (var card in _externalRows.Values) card.SetTheme(_theme);
         _theme.Apply(_addMenu.Resources, false); _addMenu.Background = UiTheme.Brush(_theme.Base); _addMenu.Foreground = UiTheme.Brush(_theme.Text);
@@ -217,9 +227,10 @@ internal sealed class WidgetForm : IDisposable
         var top = Math.Max(screen.Top, screen.Bottom - (int)Math.Ceiling(height * dpi) - 12);
         WindowMaterial.Position(Handle, left, top);
     }
-    public void ApplyState(DashboardState state)
+    public void ApplyState(DashboardState state, DateTimeOffset? at = null)
     {
         if (IsDisposed) return;
+        _displayedAt = at ?? DateTimeOffset.UtcNow;
         _state = state; _applying = true;
         try
         {
@@ -235,7 +246,7 @@ internal sealed class WidgetForm : IDisposable
                     row.ActivateRequested += SwitchAsync; row.RenameRequested += RenameAsync; row.DeleteRequested += DeleteAsync;
                     _rows.Add(profile.Name, row);
                 }
-                row.Update(profile, _busy);
+                row.Update(profile, _busy, _displayedAt);
             }
             Find<C.StackPanel>("EnrollmentPanel").Visibility = _service.PendingCodexName is null ? W.Visibility.Collapsed : W.Visibility.Visible;
             Find<C.TextBlock>("EnrollmentLabel").Text = "Codex · " + _service.PendingCodexName + "\nCompleta el inicio de sesión en Codex.";
@@ -253,7 +264,7 @@ internal sealed class WidgetForm : IDisposable
                     card.ActivateRequested += ClaudeSwitchAsync; card.RenameRequested += ClaudeRenameAsync; card.DeleteRequested += ClaudeDeleteAsync;
                     _externalRows[key] = card;
                 }
-                card.Update(other); card.SetBusy(_busy);
+                card.Update(other, _displayedAt); card.SetBusy(_busy);
             }
             var ordered = state.OrderedAccounts;
             for (var position = 0; position < ordered.Count; position++)
@@ -265,25 +276,24 @@ internal sealed class WidgetForm : IDisposable
             foreach (var provider in _service.CurrentProviders) _providerToggles[provider.Id].IsChecked = provider.Enabled;
             Find<C.CheckBox>("StrictToggle").IsChecked = state.StrictVerification;
             Find<C.CheckBox>("StartupToggle").IsChecked = _service.StartupShortcutExists();
-            UpdateWarningBanner(state.CodexBinaryMissing);
+            UpdateWarningBanner(state);
             UpdateFooter(state);
             if (_settingsVisible) UpdateOrderList();
-            Find<C.TextBlock>("CountLabel").Text = $"{state.Profiles.Count + (state.OtherAccounts?.Count ?? 0)} cuentas";
             Find<C.TextBlock>("SettingsSummary").Text = state.SettingsSummary;
             UpdateViews();
         }
         finally { _applying = false; }
     }
-    private void UpdateWarningBanner(bool codexBinaryMissing)
+    private void UpdateWarningBanner(DashboardState state)
     {
         var banner = Find<C.Border>("WarningBanner");
-        if (codexBinaryMissing)
+        if (state.RecoveryWarning is not null || state.CodexBinaryMissing)
         {
             banner.Visibility = W.Visibility.Visible;
             banner.Background = UiTheme.Brush(_theme.Warning, _theme.HighContrast ? (byte)0 : (byte)22);
             banner.BorderBrush = UiTheme.Brush(_theme.Warning, 110);
             var text = Find<C.TextBlock>("WarningText");
-            text.Text = "Codex no encontrado. Define CODEX_BINARY o desactiva Codex en Ajustes.";
+            text.Text = state.RecoveryWarning ?? "Codex no encontrado. Define CODEX_BINARY o desactiva Codex en Ajustes.";
             text.Foreground = UiTheme.Brush(_theme.Warning);
         }
         else banner.Visibility = W.Visibility.Collapsed;
@@ -308,16 +318,20 @@ internal sealed class WidgetForm : IDisposable
     private void UpdateFooter(DashboardState state)
     {
         var total = state.Profiles.Count + (state.OtherAccounts?.Count ?? 0);
-        var fresh = state.Profiles.Count(p => p.Status == "ok") + (state.OtherAccounts?.Count(p => p.Fresh) ?? 0);
-        Find<C.TextBlock>("FooterLabel").Text = total == 0 ? "Sin cuentas guardadas" : $"{fresh}/{total} cuentas al día";
+        Find<C.TextBlock>("CountLabel").Text = total.ToString();
+        Find<C.Grid>("AccountsHeader").Visibility = total > 0 ? W.Visibility.Visible : W.Visibility.Collapsed;
+        Find<C.Grid>("Footer").Visibility = total > 0 || _transientNotice is not null ? W.Visibility.Visible : W.Visibility.Collapsed;
+        var fresh = state.Profiles.Count(p => p.Status == "ok") + (state.OtherAccounts?.Count(p => p.IsFreshAt(_displayedAt)) ?? 0);
+        Find<C.TextBlock>("FooterLabel").Text = total == 0 ? "Sin cuentas guardadas" : $"{fresh}/{total} {(total == 1 ? "cuenta" : "cuentas")} al día";
         Find<C.TextBlock>("FooterUpdated").Text = _transientNotice ?? state.UpdatedLabel ?? "Sin lecturas recientes";
         _transientNotice = null;
-        var resets = state.Profiles.SelectMany(p => new[] { (p.Name, Window: p.SessionWindow), (p.Name, Window: p.WeeklyWindow) })
+        var now = _displayedAt.ToUnixTimeSeconds();
+        var resets = state.Profiles.SelectMany(p => new[] { (p.Name, Window: p.SessionLimitNotApplicable ? null : p.SessionWindow), (p.Name, Window: p.WeeklyWindow) })
             .Concat((state.OtherAccounts ?? []).SelectMany(a => a.Quotas.Select(q => (a.Name, Window: (UsageWindow?)q.Window))))
-            .Where(p => p.Window?.ResetsAt > DateTimeOffset.UtcNow.ToUnixTimeSeconds() && p.Window.ResetsAt < DateTimeOffset.MaxValue.ToUnixTimeSeconds())
+            .Where(p => p.Window?.ResetsAt > now && p.Window.ResetsAt <= DateTimeOffset.MaxValue.ToUnixTimeSeconds())
             .OrderBy(p => p.Window!.ResetsAt).ToArray();
         var next = Find<C.TextBlock>("FooterReset");
-        next.Text = resets.Length > 0 ? UsagePresentation.Duration(resets[0].Window!.ResetsAt!.Value - DateTimeOffset.UtcNow.ToUnixTimeSeconds()) + " · " + resets[0].Name : "—";
+        next.Text = resets.Length > 0 ? UsagePresentation.Duration(resets[0].Window!.ResetsAt!.Value - now) + " · " + resets[0].Name : "—";
     }
     private void UpdateOrderList()
     {
@@ -332,7 +346,8 @@ internal sealed class WidgetForm : IDisposable
         for (var index = 0; index < accounts.Count; index++)
         {
             var account = accounts[index];
-            var name = account.Provider == ProviderIds.Codex ? account.Name : ProviderIds.Name(account.Provider) + " · " + account.Name;
+            var name = account.Provider == ProviderIds.Codex || account.Name == ProviderIds.Name(account.Provider)
+                ? account.Name : ProviderIds.Name(account.Provider) + " · " + account.Name;
             var row = new C.Grid { Margin = new W.Thickness(0, 0, 0, 4) };
             row.ColumnDefinitions.Add(new C.ColumnDefinition()); row.ColumnDefinitions.Add(new C.ColumnDefinition { Width = W.GridLength.Auto }); row.ColumnDefinitions.Add(new C.ColumnDefinition { Width = W.GridLength.Auto });
             row.Children.Add(new C.TextBlock { Text = name, Margin = new W.Thickness(30, 0, 5, 0), VerticalAlignment = W.VerticalAlignment.Center, TextTrimming = W.TextTrimming.CharacterEllipsis });
@@ -361,10 +376,12 @@ internal sealed class WidgetForm : IDisposable
     private void UpdateViews()
     {
         Find<C.ScrollViewer>("AccountsScroll").Visibility = !_settingsVisible ? W.Visibility.Visible : W.Visibility.Collapsed;
-        Find<C.StackPanel>("EmptyPanel").Visibility = !_settingsVisible && _rows.Count == 0 && _externalRows.Count == 0 ? W.Visibility.Visible : W.Visibility.Collapsed;
+        var empty = _state is not null && _rows.Count == 0 && _externalRows.Count == 0;
+        _overview.Visibility = empty && !_overview.HasHistory ? W.Visibility.Collapsed : W.Visibility.Visible;
+        Find<C.StackPanel>("EmptyPanel").Visibility = !_settingsVisible && empty && _service.PendingCodexName is null && _service.PendingClaudeName is null
+            ? W.Visibility.Visible : W.Visibility.Collapsed;
         Find<C.ScrollViewer>("SettingsScroll").Visibility = _settingsVisible ? W.Visibility.Visible : W.Visibility.Collapsed;
-        Find<C.TextBlock>("SectionLabel").Text = _settingsVisible ? "PREFERENCIAS" : "ACTIVIDAD Y CUENTAS";
-        Find<C.TextBlock>("CountLabel").Visibility = _settingsVisible ? W.Visibility.Collapsed : W.Visibility.Visible;
+        Find<C.TextBlock>("SectionLabel").Visibility = _settingsVisible ? W.Visibility.Visible : W.Visibility.Collapsed;
         Find<C.Button>("SettingsButton").Content = _settingsVisible ? "\uE72B" : "\uE713";
         W.Automation.AutomationProperties.SetName(Find<C.Button>("SettingsButton"), _settingsVisible ? "Volver" : "Ajustes");
     }
@@ -384,14 +401,15 @@ internal sealed class WidgetForm : IDisposable
     {
         if (IsDisposed) return;
         // Reuse the footer; keep the last displayed quotas and allow a manual retry.
+        Find<C.Grid>("Footer").Visibility = W.Visibility.Visible;
         Find<C.TextBlock>("FooterLabel").Text = "No se pudo actualizar";
         Find<C.TextBlock>("FooterUpdated").Text = "Pulsa ↻ para reintentar";
     }
     private void ReportRefreshFailure(string operation, Exception ex)
     {
-        _service.Diagnostics.Write(operation, ex);
+        _service.WriteDiagnostic(operation, ex);
         try { ShowRefreshError(); }
-        catch (Exception displayError) { _service.Diagnostics.Write("widget.error-display", displayError); }
+        catch (Exception displayError) { _service.WriteDiagnostic("widget.error-display", displayError); }
     }
     private void RefreshState()
     {
@@ -414,7 +432,7 @@ internal sealed class WidgetForm : IDisposable
         catch (Exception ex)
         {
             failure = ex;
-            _service.Diagnostics.Write("widget.operation", ex);
+            _service.WriteDiagnostic("widget.operation", ex);
             if (showDialogOnError && !IsDisposed)
             {
                 try { ShowError(ex.Message); }
@@ -438,8 +456,16 @@ internal sealed class WidgetForm : IDisposable
         try { return await _service.RefreshAllUsageAsync(null, _lifetime.Token); }
         finally { await history; }
     }, showDialogOnError: false);
-    private void UpdateHistoryPanels(TokenHistorySnapshot snapshot) => _overview.Update(snapshot, render: Visible && !_settingsVisible);
-    internal void SetHistoryPreview(TokenHistorySnapshot snapshot) => _overview.Update(snapshot);
+    private void UpdateHistoryPanels(TokenHistorySnapshot snapshot)
+    {
+        _overview.Update(snapshot, render: Visible && !_settingsVisible);
+        UpdateViews();
+    }
+    internal void SetHistoryPreview(TokenHistorySnapshot snapshot)
+    {
+        _overview.Update(snapshot);
+        UpdateViews();
+    }
     private async Task UpdateHistoryAsync()
     {
         if (_historyReading || IsDisposed) return;
@@ -454,7 +480,7 @@ internal sealed class WidgetForm : IDisposable
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            _service.Diagnostics.Write("widget.history", ex);
+            _service.WriteDiagnostic("widget.history", ex);
             try { if (!IsDisposed) UpdateHistoryPanels(_service.History with { Partial = true, Error = "No se pudo leer el historial local." }); }
             catch (Exception displayError) { ReportRefreshFailure("widget.history-error-display", displayError); }
         }
@@ -463,24 +489,26 @@ internal sealed class WidgetForm : IDisposable
     private async Task AddAsync(string provider)
     {
         if (_busy) return;
-        var name = AskName("Añadir cuenta de " + ProviderIds.Name(provider), "Nombre de la nueva cuenta. Cierra primero esta aplicación. Conservaremos tu sesión actual; después podrás abrirla e iniciar sesión con la nueva cuenta.", "Nueva cuenta"); if (name is null) return;
+        var name = AskName("Añadir cuenta de " + ProviderIds.Name(provider),
+            $"Cierra {ProviderIds.Name(provider)} antes de continuar. Guardaremos tu sesión actual. Después podrás volver a abrir {ProviderIds.Name(provider)} e iniciar sesión con la nueva cuenta.", "Nueva cuenta"); if (name is null) return;
         await RunAsync(async () =>
         {
             if (!_service.CurrentProviders.Single(p => p.Id == provider).Enabled) await _service.SetCurrentProviderEnabledAsync(provider, true);
-            if (provider == ProviderIds.Codex) return await _service.BeginCodexAccountAsync(name);
-            await _service.BeginClaudeAccountAsync(name); return "Abre Claude, inicia sesión y ciérralo para terminar el alta.";
+            var result = await _service.BeginProviderAccountAsync(provider, name);
+            UpdateHistoryPanels(_service.History);
+            return result ?? "Abre Claude, inicia sesión y ciérralo para terminar el alta.";
         });
     }
     private async Task RenameAsync(string name)
     {
         if (_busy) return;
         var next = AskName("Renombrar cuenta", "Nombre del perfil", name); if (next is null || next == name) return;
-        await RunAsync(async () => { await _service.RenameProfileAsync(name, next); return "Nombre actualizado."; });
+        await RunAsync(async () => { await _service.RenameProviderAccountAsync(ProviderIds.Codex, name, next); return "Nombre actualizado."; });
     }
     private async Task DeleteAsync(string name)
     {
         if (_busy || !Confirm("Eliminar perfil", $"Se eliminará «{name}» de AICountsManager y se conservará una copia local. Tu cuenta de OpenAI no se eliminará.", "Eliminar", destructive: true)) return;
-        await RunAsync(async () => { await _service.DeleteProfileAsync(name); return "Perfil eliminado. Copia local conservada."; });
+        await RunAsync(async () => { await _service.DeleteProviderAccountAsync(ProviderIds.Codex, name); return "Perfil eliminado. Copia local conservada."; });
     }
     private async Task SwitchAsync(string name)
     {
@@ -489,28 +517,33 @@ internal sealed class WidgetForm : IDisposable
         if (!Confirm("Cambiar de cuenta", $"Vas a activar «{name}».\n\n{detail}", "Activar")) return;
         await RunAsync(async () =>
         {
-            var result = await _service.SwitchToProfileAsync(name);
-            if (result.Status == SwitchProfileStatus.RequiresReauthentication && Confirm("Inicia sesión de nuevo", "Se ha restablecido el estado anterior. Puedes abrir Codex con esta cuenta para iniciar sesión de nuevo.", "Iniciar sesión")) result = await _service.PrepareReauthenticationAsync(name);
-            if (result.Status != SwitchProfileStatus.Success) throw new InvalidOperationException(result.Message);
+            var result = await _service.ActivateProviderAccountAsync(ProviderIds.Codex, name);
+            if (result.Status == AccountActivationStatus.ReauthenticationRequired && Confirm("Inicia sesión de nuevo", "Se ha restablecido el estado anterior. Puedes abrir Codex con esta cuenta para iniciar sesión de nuevo.", "Iniciar sesión")) result = await _service.ActivateProviderAccountAsync(ProviderIds.Codex, name, reauthenticate: true);
+            if (result.Status != AccountActivationStatus.Success) throw new InvalidOperationException(result.Message);
             return result.Message;
         });
     }
     private async Task ClaudeSwitchAsync(string id)
     {
         if (_busy || !Confirm("Cambiar cuenta de Claude", "Claude Desktop y sus sesiones de terminal deben estar cerrados. Se conservará la cuenta actual y se activará la seleccionada. Codex no se verá afectado.", "Activar")) return;
-        await RunAsync(async () => { await _service.SwitchClaudeAccountAsync(id); return "Cuenta de Claude activada. La aplicación permanece cerrada."; });
+        await RunAsync(async () =>
+        {
+            var result = await _service.ActivateProviderAccountAsync(ProviderIds.Claude, id);
+            if (result.Status != AccountActivationStatus.Success) throw new InvalidOperationException(result.Message);
+            return result.Message;
+        });
     }
     private async Task ClaudeRenameAsync(string id)
     {
         if (_busy) return;
         var current = _state?.OtherAccounts?.FirstOrDefault(a => a.ProfileId == id)?.Name ?? "Claude";
         var name = AskName("Renombrar cuenta de Claude", "Nombre del perfil", current); if (name is null) return;
-        await RunAsync(async () => { await _service.RenameClaudeAccountAsync(id, name); return "Nombre actualizado."; });
+        await RunAsync(async () => { await _service.RenameProviderAccountAsync(ProviderIds.Claude, id, name); return "Nombre actualizado."; });
     }
     private async Task ClaudeDeleteAsync(string id)
     {
         if (_busy || !Confirm("Eliminar perfil de Claude", "Se retirará este perfil del gestor y se conservará una copia cifrada local. Tu cuenta de Claude no se eliminará.", "Eliminar", destructive: true)) return;
-        await RunAsync(async () => { await _service.DeleteClaudeAccountAsync(id); return "Perfil retirado. Copia local conservada."; });
+        await RunAsync(async () => { await _service.DeleteProviderAccountAsync(ProviderIds.Claude, id); return "Perfil retirado. Copia local conservada."; });
     }
     private void ShowError(string text)
     {
@@ -539,150 +572,73 @@ internal sealed class WidgetForm : IDisposable
     }
 }
 
-internal sealed class AccountRow : C.Border, IDisposable
-{
-    private UiTheme _theme;
-    private ProfileState? _profile;
-    private readonly C.ContentControl _logo = new();
-    private readonly C.TextBlock _plan = Text(9.5, true);
-    private readonly C.Border _planBadge = new() { CornerRadius = new W.CornerRadius(4), Padding = new W.Thickness(5, 2, 5, 2), Margin = new W.Thickness(6, 0, 0, 0), VerticalAlignment = W.VerticalAlignment.Center };
-    private readonly C.StackPanel[] _quotaSections = [new(), new()];
-    private readonly AvailableResetsView _resets = new();
-    private readonly C.TextBlock _name = Text(13, true), _email = Text(10), _badge = Text(10, true), _updated = Text(9.5), _notice = Text(10);
-    private readonly C.Button _activate = new() { Content = "Activar", FontSize = 10, Padding = new W.Thickness(9, 3, 9, 3), MinHeight = 24 }, _more = new() { Content = "\uE712", FontFamily = new M.FontFamily("Segoe Fluent Icons"), Width = 24, MinHeight = 24, Padding = new W.Thickness(0) };
-    private readonly C.ContextMenu _menu = new();
-    private readonly C.MenuItem _rename = new() { Header = "Renombrar" }, _delete = new() { Header = "Eliminar perfil" };
-    private readonly C.Border[] _tracks = [new(), new()], _fills = [new(), new()];
-    private readonly C.Border[] _markers = [new(), new()];
-    private readonly QuotaResetBadge[] _resetBadges = [new(), new()];
-    private readonly C.TextBlock[] _forecast = [Text(9.5), Text(9.5)];
-    private readonly C.TextBlock[] _percent = [Text(12, true), Text(12, true)], _reset = [Text(9.5), Text(9.5)];
-    public bool IsDisposed { get; private set; }
-    public bool MenuOpen => _menu.IsOpen;
-    public event Func<string, Task>? ActivateRequested, RenameRequested, DeleteRequested;
-    public AccountRow(UiTheme theme)
-    {
-        _theme = theme; CornerRadius = new W.CornerRadius(11); Padding = new W.Thickness(12, 10, 12, 11); Margin = new W.Thickness(0, 0, 0, 8); BorderThickness = new W.Thickness(1);
-        var stack = new C.StackPanel(); Child = stack;
-        var header = new C.Grid { Margin = new W.Thickness(0, 0, 0, 9) };
-        header.ColumnDefinitions.Add(new C.ColumnDefinition()); header.ColumnDefinitions.Add(new C.ColumnDefinition { Width = W.GridLength.Auto }); header.ColumnDefinitions.Add(new C.ColumnDefinition { Width = W.GridLength.Auto });
-        var identity = new C.StackPanel();
-        var title = new C.Grid { HorizontalAlignment = W.HorizontalAlignment.Left };
-        title.ColumnDefinitions.Add(new C.ColumnDefinition());
-        title.ColumnDefinitions.Add(new C.ColumnDefinition { Width = W.GridLength.Auto });
-        _name.VerticalAlignment = W.VerticalAlignment.Center; title.Children.Add(_name);
-        _planBadge.Child = _plan; C.Grid.SetColumn(_planBadge, 1); title.Children.Add(_planBadge);
-        identity.Children.Add(title); identity.Children.Add(_email); _email.Margin = new W.Thickness(0, 2, 0, 0);
-        var identityWithLogo = new C.DockPanel(); identityWithLogo.Children.Add(_logo); identityWithLogo.Children.Add(identity);
-        header.Children.Add(identityWithLogo);
-        var status = new C.StackPanel { Margin = new W.Thickness(6, 0, 9, 0), VerticalAlignment = W.VerticalAlignment.Center };
-        _badge.HorizontalAlignment = _updated.HorizontalAlignment = W.HorizontalAlignment.Right; status.Children.Add(_badge); status.Children.Add(_updated); status.Children.Add(_activate);
-        C.Grid.SetColumn(status, 1); header.Children.Add(status); C.Grid.SetColumn(_more, 2); header.Children.Add(_more); stack.Children.Add(header);
-        stack.Children.Add(_resets);
-        _activate.Click += async (_, _) => { if (_profile is { } p && ActivateRequested is { } action) await action(p.Name); };
-        _more.Click += (_, _) => { _menu.PlacementTarget = _more; _menu.IsOpen = true; };
-        W.Automation.AutomationProperties.SetName(_more, "Opciones de la cuenta");
-        _rename.Click += async (_, _) => { if (_profile is { } p && RenameRequested is { } action) await action(p.Name); };
-        _delete.Click += async (_, _) => { if (_profile is { } p && DeleteRequested is { } action) await action(p.Name); };
-        AccountMenuStyle.Apply(_menu);
-        _menu.Items.Add(_rename); _menu.Items.Add(_delete);
-        for (var i = 0; i < 2; i++)
-        {
-            var section = _quotaSections[i]; stack.Children.Add(section);
-            var line = new C.DockPanel { Margin = new W.Thickness(0, 0, 0, 6) };
-            _forecast[i].HorizontalAlignment = W.HorizontalAlignment.Right; C.DockPanel.SetDock(_forecast[i], C.Dock.Right); line.Children.Add(_forecast[i]);
-            var caption = Text(11, true); caption.Text = i == 0 ? "Sesión · 5 h" : "Semanal";
-            var heading = new C.StackPanel { Orientation = C.Orientation.Horizontal };
-            heading.Children.Add(caption); heading.Children.Add(_resetBadges[i]); line.Children.Add(heading); section.Children.Add(line);
-            _tracks[i].Height = 4; _tracks[i].CornerRadius = new W.CornerRadius(2);
-            _fills[i].CornerRadius = new W.CornerRadius(2); _fills[i].HorizontalAlignment = W.HorizontalAlignment.Left;
-            var bar = new C.Grid(); bar.Children.Add(_fills[i]);
-            _markers[i].Width = 2; _markers[i].Height = 8; _markers[i].VerticalAlignment = W.VerticalAlignment.Center; _markers[i].HorizontalAlignment = W.HorizontalAlignment.Left;
-            bar.Children.Add(_markers[i]); _tracks[i].Child = bar;
-            var index = i; _tracks[i].SizeChanged += (_, _) => SetFill(index); section.Children.Add(_tracks[i]);
-            var footer = new C.DockPanel { Margin = new W.Thickness(0, 5, 0, 0) };
-            _reset[i].HorizontalAlignment = W.HorizontalAlignment.Right; C.DockPanel.SetDock(_reset[i], C.Dock.Right); footer.Children.Add(_reset[i]);
-            _percent[i].FontSize = 10; _percent[i].FontWeight = W.FontWeights.Normal; footer.Children.Add(_percent[i]); section.Children.Add(footer);
-        }
-        _notice.Margin = new W.Thickness(0, 7, 0, 0); _notice.Visibility = W.Visibility.Collapsed; stack.Children.Add(_notice);
-        SetTheme(theme);
-    }
-    private static C.TextBlock Text(double size, bool bold = false) => new() { FontSize = size, FontWeight = bold ? W.FontWeights.SemiBold : W.FontWeights.Normal, TextTrimming = W.TextTrimming.CharacterEllipsis };
-    public void SetTheme(UiTheme theme)
-    {
-        _theme = theme; _logo.Content = ProviderIcons.Create(ProviderIds.Codex, theme); _email.Foreground = _updated.Foreground = UiTheme.Brush(theme.Muted); _notice.Foreground = UiTheme.Brush(theme.Warning);
-        theme.Apply(_menu.Resources, false);
-        _menu.Background = UiTheme.Brush(theme.Base); _menu.Foreground = UiTheme.Brush(theme.Text);
-        foreach (var text in _reset) text.Foreground = UiTheme.Brush(theme.Muted);
-        foreach (var track in _tracks) track.Background = UiTheme.Brush(theme.Text, theme.Dark ? (byte)26 : (byte)22);
-        if (_profile is not null) Update(_profile, !_more.IsEnabled);
-    }
-    public void Update(ProfileState p, bool busy)
-    {
-        _profile = p; W.Automation.AutomationProperties.SetName(this, "Cuenta " + p.Name);
-        _resets.Update(p.Resets, _theme);
-        _plan.Text = AccountPlan.Label(p.PlanType) ?? "";
-        _planBadge.Visibility = _plan.Text.Length == 0 ? W.Visibility.Collapsed : W.Visibility.Visible;
-        var color = ProviderIcons.Color(ProviderIds.Codex, _theme);
-        _plan.Foreground = UiTheme.Brush(color);
-        _planBadge.Background = UiTheme.Brush(color, _theme.HighContrast ? (byte)0 : (byte)20);
-        _quotaSections[0].Visibility = p.SessionLimitNotApplicable ? W.Visibility.Collapsed : W.Visibility.Visible;
-        _quotaSections[1].Margin = new W.Thickness(0, p.SessionLimitNotApplicable ? 0 : 10, 0, 0);
-        _name.Text = p.Name; _email.Text = p.Email ?? "Perfil local";
-        _badge.Text = "● Activa"; _badge.Foreground = UiTheme.Brush(color); _badge.Visibility = p.IsActive ? W.Visibility.Visible : W.Visibility.Collapsed;
-        _updated.Text = p.UpdatedLabel; _updated.Visibility = p.IsActive ? W.Visibility.Visible : W.Visibility.Collapsed;
-        _activate.Visibility = p.IsActive ? W.Visibility.Collapsed : W.Visibility.Visible;
-        W.Automation.AutomationProperties.SetName(_activate, "Activar " + p.Name); _delete.IsEnabled = !p.IsActive;
-        Background = UiTheme.Brush(_theme.Dark ? M.Colors.White : M.Colors.Black, p.IsActive ? (byte)17 : (byte)10);
-        BorderBrush = UiTheme.Brush(color, p.IsActive ? (byte)35 : (byte)0);
-        for (var i = 0; i < 2; i++) SetFill(i);
-        _notice.Visibility = p.Status is "error" or "stale" ? W.Visibility.Visible : W.Visibility.Collapsed;
-        _notice.Text = p.Status == "error" ? p.Error ?? QuotaFailure.Unknown : "Datos antiguos · " + p.UpdatedLabel;
-        SetBusy(busy);
-    }
-    private void SetFill(int index)
-    {
-        var remaining = index == 0 ? _profile?.SessionRemainingPercent : _profile?.WeeklyRemainingPercent;
-        var window = index == 0 ? _profile?.SessionWindow : _profile?.WeeklyWindow;
-        var display = QuotaDisplay.Create(window, remaining, _profile?.Status == "ok", DateTimeOffset.UtcNow, _profile?.CheckedAt);
-        _percent[index].Text = display.RemainingText + (remaining.HasValue ? " restante" : "");
-        _reset[index].Text = display.ResetText ?? (index == 0 ? _profile?.SessionResetLabel : _profile?.WeeklyResetLabel) ?? "Sin fecha";
-        _fills[index].Width = display.FillWidth(_tracks[index].ActualWidth);
-        var color = ProviderIcons.Color(ProviderIds.Codex, _theme, index);
-        var statusColor = _theme.QuotaColor(display.Severity, color);
-        _resetBadges[index].Update(display.ResetNotice, _theme, color);
-        _fills[index].Background = _percent[index].Foreground = UiTheme.Brush(statusColor);
-        _markers[index].Visibility = display.Reference is null ? W.Visibility.Collapsed : W.Visibility.Visible;
-        if (display.Reference is not null) _markers[index].Margin = new W.Thickness(display.MarkerOffset(_tracks[index].ActualWidth), -2, 0, -2);
-        _markers[index].Background = UiTheme.Brush(_theme.Text, 170);
-        _forecast[index].Text = display.ForecastText;
-        _forecast[index].Foreground = UiTheme.Brush(display.AtRisk ? _theme.Warning : _theme.Muted);
-    }
-
-    public void SetBusy(bool busy) { _activate.IsEnabled = _more.IsEnabled = !busy; if (busy) _menu.IsOpen = false; }
-    public void Dispose()
-    {
-        if (IsDisposed) return;
-        IsDisposed = true; _menu.IsOpen = false; _menu.Items.Clear(); _menu.PlacementTarget = null;
-        ActivateRequested = RenameRequested = DeleteRequested = null; Child = null;
-    }
-}
-
 internal sealed record UiTheme(bool Dark, bool Transparency, bool HighContrast, M.Color? TaskbarColor = null, M.Color? SystemAccent = null)
 {
-    public M.Color Surface => HighContrast ? W.SystemColors.WindowColor : Dark ? M.Color.FromRgb(29, 30, 32) : M.Color.FromRgb(240, 242, 244);
+    public M.Color Surface => HighContrast ? W.SystemColors.WindowColor : Dark ? M.Color.FromRgb(22, 27, 36) : M.Color.FromRgb(241, 244, 249);
     public M.Color Base => HighContrast ? Surface : TaskbarColor ?? Surface;
     public M.Color Text => HighContrast ? W.SystemColors.WindowTextColor : Dark ? M.Color.FromRgb(243, 245, 247) : M.Color.FromRgb(28, 32, 37);
-    public M.Color Muted => HighContrast ? Text : Dark ? M.Color.FromRgb(173, 182, 190) : M.Color.FromRgb(83, 95, 104);
+    public M.Color Muted => HighContrast ? Text : Dark ? M.Color.FromRgb(174, 187, 204) : M.Color.FromRgb(82, 96, 116);
+    public M.Color Positive => HighContrast ? Text : Dark ? M.Color.FromRgb(104, 221, 175) : M.Color.FromRgb(11, 112, 78);
+    // Only the fill is translucent. The same colour follows the shell behind each card,
+    // leaving text, focus indicators, icons and meters fully opaque.
+    public M.SolidColorBrush CardBrush
+    {
+        get
+        {
+            if (HighContrast) return Brush(Surface);
+            var tint = Transparency ? AcrylicTint : TaskbarColor ?? AcrylicTint;
+            var fill = Blend(tint, M.Colors.White, Dark ? .22 : .8);
+            var alpha = Dark ? (byte)58 : (byte)92;
+            return Transparency ? Brush(fill, alpha) : Brush(Blend(Base, fill, Dark ? alpha / 255d : .9));
+        }
+    }
+    internal static M.Color Blend(M.Color from, M.Color to, double amount)
+    {
+        byte Mix(byte start, byte end) => (byte)Math.Round(start + (end - start) * amount);
+        return M.Color.FromRgb(Mix(from.R, to.R), Mix(from.G, to.G), Mix(from.B, to.B));
+    }
     private M.Color RawAccent => SystemAccent ?? M.Color.FromRgb(0, 120, 212);
     // Tint the native acrylic with the user's actual accent in both views.
     // Keep the shell dark/light enough for text even with a very bright/dark accent.
-    internal M.Color AcrylicTint => M.Color.FromRgb(TintChannel(Surface.R, RawAccent.R),
-        TintChannel(Surface.G, RawAccent.G), TintChannel(Surface.B, RawAccent.B));
-    private byte TintChannel(byte surface, byte accent) =>
-        (byte)Math.Round(surface + (accent - surface) * (Dark ? .46 : .26));
+    internal M.Color AcrylicTint
+    {
+        get
+        {
+            var accent = RawAccent;
+            var light = .2126 * accent.ScR + .7152 * accent.ScG + .0722 * accent.ScB;
+            return Blend(Surface, accent, Dark ? .25 - .05 * light : .13);
+        }
+    }
+    // A popup has no DWM backdrop of its own. Match the panel without letting
+    // the text in the underlying window show through the selected dates.
+    internal M.Color CardOnPanel
+    {
+        get
+        {
+            var panel = Transparency && !HighContrast ? Blend(Surface, AcrylicTint, ShellOpacity / 255d) : Base;
+            var card = CardBrush.Color;
+            return Blend(panel, card, card.A / 255d);
+        }
+    }
+    private const byte ShellOpacity = 173;
     private M.Color Shade(double mix) => M.Color.FromRgb((byte)(RawAccent.R * (1 - mix) + (Dark ? 255 : 0) * mix), (byte)(RawAccent.G * (1 - mix) + (Dark ? 255 : 0) * mix), (byte)(RawAccent.B * (1 - mix) + (Dark ? 255 : 0) * mix));
-    public M.Color Accent => HighContrast ? W.SystemColors.HighlightColor : Shade(Dark ? .48 : .18);
+    public M.Color Accent
+    {
+        get
+        {
+            if (HighContrast) return W.SystemColors.HighlightColor;
+            // Windows can supply almost-white, neon or almost-black accents.
+            // Retain the hue while giving labels enough contrast on both card and shell.
+            var mix = Dark ? .56 : .33;
+            while (true)
+            {
+                var shade = Shade(mix);
+                var light = .2126 * shade.ScR + .7152 * shade.ScG + .0722 * shade.ScB;
+                if ((Dark ? light >= .39 : light <= .102) || mix >= .95) return shade;
+                mix += .04;
+            }
+        }
+    }
     public M.Color Warning => HighContrast ? Text : Dark ? M.Color.FromRgb(231, 189, 116) : M.Color.FromRgb(144, 88, 18);
     public M.Color Critical => HighContrast ? Text : Dark ? M.Color.FromRgb(242, 118, 114) : M.Color.FromRgb(196, 43, 28);
     public M.Color QuotaColor(QuotaSeverity severity, M.Color normal) => severity switch
@@ -697,10 +653,10 @@ internal sealed record UiTheme(bool Dark, bool Transparency, bool HighContrast, 
     {
         resources["Text"] = Brush(Text); resources["Muted"] = Brush(Muted); resources["Accent"] = Brush(Accent);
         resources["ToggleKnob"] = HighContrast ? W.SystemColors.HighlightTextBrush : Brush(Dark ? Base : M.Colors.White);
-        resources["ShellTint"] = acrylic && !HighContrast ? Brush(AcrylicTint, 166) : Brush(Base);
+        resources["ShellTint"] = acrylic && !HighContrast ? Brush(AcrylicTint, ShellOpacity) : Brush(Base);
         resources["OverlayBackground"] = Brush(Surface);
         resources["OverlayEdge"] = Brush(HighContrast ? Text : Dark ? M.Color.FromRgb(70, 73, 79) : M.Color.FromRgb(197, 204, 211));
-        resources["CardBg"] = Brush(Dark ? M.Colors.White : M.Colors.Black, (byte)10);
+        resources["CardBg"] = CardBrush;
         resources["Line"] = Brush(Text, HighContrast ? (byte)255 : (byte)30);
         resources["Hover"] = Brush(Text, 18); resources["Selected"] = Brush(Accent, 28); resources["ScrollThumb"] = Brush(Text, 55);
     }

@@ -55,8 +55,17 @@ internal static class ProviderIcons
                 (false, true) => M.Color.FromRgb(0, 96, 171),
                 (false, false) => M.Color.FromRgb(0, 76, 139),
             };
-        var color = provider switch { ProviderIds.Claude => M.Color.FromRgb(210, 119, 87), ProviderIds.Cursor => M.Color.FromRgb(40, 167, 133), _ => M.Color.FromRgb(143, 102, 225) }; var mix = theme.Dark ? .12 + Math.Clamp(variant, 0, 3) * .14 : -.20 - Math.Clamp(variant, 0, 3) * .10;
-        return M.Color.FromRgb((byte)Math.Clamp(color.R + (255 - color.R) * mix, 0, 255),
-            (byte)Math.Clamp(color.G + (255 - color.G) * mix, 0, 255), (byte)Math.Clamp(color.B + (255 - color.B) * mix, 0, 255));
+        var color = (provider, theme.Dark) switch
+        {
+            (ProviderIds.Claude, true) => M.Color.FromRgb(245, 158, 118),
+            (ProviderIds.Claude, false) => M.Color.FromRgb(164, 64, 30),
+            (ProviderIds.Cursor, true) => M.Color.FromRgb(92, 207, 183),
+            (ProviderIds.Cursor, false) => M.Color.FromRgb(0, 109, 91),
+            (_, true) => M.Color.FromRgb(185, 157, 255),
+            _ => M.Color.FromRgb(101, 63, 180)
+        };
+        var mix = Math.Clamp(variant, 0, 3) * .12;
+        byte Tone(byte channel) => (byte)Math.Round(channel + ((theme.Dark ? 255 : 0) - channel) * mix);
+        return M.Color.FromRgb(Tone(color.R), Tone(color.G), Tone(color.B));
     }
 }

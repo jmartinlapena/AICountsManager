@@ -121,7 +121,7 @@ internal static partial class Program
         Check(fixture.Handler.Calls == calls + 1 && rows.Count == 2, "The provider did not share only its wait time.");
         Check(rows.Single(a => a.Name != "Nueva") is { Status: "stale", HttpStatus: 429, Quotas.Count: > 0, Resets.AvailableCount: 2 },
             "The active account lost its own previous observation.");
-        Check(rows.Single(a => a.Name == "Nueva") is { Quotas.Count: 0, Resets: null, Error: "Pendiente de consultar", HttpStatus: null },
+        Check(rows.Single(a => a.Name == "Nueva") is { Quotas.Count: 0, Resets: null, Error: "Claude ha pausado las consultas. Inténtalo más tarde.", HttpStatus: null },
             "An unqueried account inherited another account's reading or error.");
     });
 

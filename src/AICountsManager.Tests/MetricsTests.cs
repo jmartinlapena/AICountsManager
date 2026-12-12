@@ -299,7 +299,7 @@ internal static partial class Program
                 "The full-color Antigravity artwork was tinted or decoded again.");
             using var row = new AccountRow(secondAccent);
             row.Update(SampleProfile("Personal", true), false);
-            Check(UiField<C.Border[]>(row, "_fills").Select(fill => ((M.SolidColorBrush)fill.Background).Color).SequenceEqual(palette),
+            Check(row.Meters.Select(meter => ((M.SolidColorBrush)meter.Fill.Background).Color).SequenceEqual(palette),
                 "The Codex quota card does not use the provider palette.");
 
             using var form = new WidgetForm(service, theme, false, () => today);

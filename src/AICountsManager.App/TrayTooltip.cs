@@ -22,8 +22,7 @@ internal static class TrayTooltip
                 continue;
             }
             var account = accounts.FirstOrDefault(a => a.Provider == provider.Id && a.IsActive)
-                ?? accounts.FirstOrDefault(a => a.Provider == provider.Id && a.ProfileId is null && !string.IsNullOrEmpty(a.Identity)
-                    && a.Status != "disconnected" && a.HttpStatus is not (401 or 403));
+                ?? accounts.FirstOrDefault(a => a.Provider == provider.Id && a.IsCurrentSession);
             if (account is null) continue;
             var name = string.IsNullOrWhiteSpace(account.Name) ? provider.Name : account.Name;
             rows.Add((SingleLine(name), Balance(account)));

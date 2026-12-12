@@ -18,9 +18,10 @@ internal sealed class ClaudeSessionSource(string home, IClientSessionSource? des
     public ClientSession? Read()
     {
         var terminal = ReadTerminal();
-        return terminal is not null && (terminal.ExpiresAt is null || terminal.ExpiresAt > DateTimeOffset.UtcNow.ToUnixTimeSeconds())
-            ? terminal : desktop?.Read() ?? terminal;
+        return IsCurrent(terminal) ? terminal : desktop?.Read() ?? terminal;
     }
+    internal static bool IsCurrent(ClientSession? session) =>
+        session is not null && (session.ExpiresAt is null || session.ExpiresAt > DateTimeOffset.UtcNow.ToUnixTimeSeconds());
     private ClientSession? ReadTerminal()
     {
         try
@@ -101,13 +102,18 @@ internal sealed record ProviderReply(int Status, JsonElement Body, int? RetryAft
 internal static class ProviderHttp
 {
     public static HttpClient Create() => new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) { Timeout = TimeSpan.FromSeconds(10) };
+    internal static int? RetrySeconds(HttpResponseMessage response)
+    {
+        var retry = response.Headers.RetryAfter;
+        var seconds = retry?.Delta?.TotalSeconds ?? (retry?.Date - DateTimeOffset.UtcNow)?.TotalSeconds;
+        return seconds is null ? null : (int)Math.Clamp(Math.Ceiling(seconds.Value), 0, 86400);
+    }
     public static async Task<ProviderReply> SendAsync(HttpClient http, HttpRequestMessage request, CancellationToken token)
     {
         using (request)
         using (var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false))
         {
-            int? retry = response.Headers.RetryAfter?.Delta is { } delta ? (int)Math.Clamp(delta.TotalSeconds, 0, 86400)
-                : response.Headers.RetryAfter?.Date is { } date ? (int)Math.Clamp((date - DateTimeOffset.UtcNow).TotalSeconds, 0, 86400) : null;
+            var retry = RetrySeconds(response);
             if (!response.IsSuccessStatusCode) return new((int)response.StatusCode, default, retry);
             if (response.Content.Headers.ContentLength > 1024 * 1024) throw new InvalidDataException("Respuesta demasiado grande.");
             using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
@@ -135,6 +141,15 @@ internal static class ProviderHttp
         if (body is not null) r.Content = new StringContent(body, Encoding.UTF8, "application/json");
         return r;
     }
+    // A reply belongs to the identity that started the request. Stop before any
+    // fallback, metadata query or cache merge if the client has changed sessions.
+    internal static ProviderUsage? ChangedSession(string provider, IClientSessionSource source,
+        ClientSession initial, ProviderReply reply)
+    {
+        if (source.Read()?.Fingerprint == initial.Fingerprint) return null;
+        return reply.Status == 429 ? Failure(provider, null, 429, reply.RetryAfter) : Failure(provider, null);
+    }
+
     public static ProviderUsage Failure(string provider, ClientSession? session, int? status = null, int? retry = null) =>
         ProviderUsage.Unavailable(provider, session is null ? "Inicia sesión en " + (provider == ProviderIds.Claude ? "Claude Desktop o Claude Code" : "Cursor") + " y vuelve a actualizar."
             : QuotaFailure.FromStatus(status)) with { Identity = session?.Fingerprint, HttpStatus = status, RetryAfterSeconds = retry,
@@ -159,19 +174,29 @@ internal sealed class ClaudeQuotaProvider(IClientSessionSource sessions, HttpCli
         }
         var query = UsageRequest(true);
         var response = await ProviderHttp.SendAsync(http, query, token).ConfigureAwait(false);
+        if (ProviderHttp.ChangedSession(Id, sessions, session, response) is { } changed) return changed;
         if (response.Status is 400 or 403)
+        {
             response = await ProviderHttp.SendAsync(http, UsageRequest(false), token).ConfigureAwait(false);
+            if (ProviderHttp.ChangedSession(Id, sessions, session, response) is { } replaced) return replaced;
+        }
         if (response.Status != 200) return ProviderHttp.Failure(Id, session, response.Status, response.RetryAfter);
         var quotas = Parse(response.Body);
         if (quotas.Count == 0) return ProviderHttp.Failure(Id, session);
         string? email = session.Email, plan = session.Plan; string name = "Claude"; string? identity = null;
         var verified = session.AccountId is null;
+        int? profileLimit = null, retrySeconds = null;
         try
         {
             using var optional = CancellationTokenSource.CreateLinkedTokenSource(token); optional.CancelAfter(TimeSpan.FromSeconds(2));
             var queryProfile = ProviderHttp.Bearer("https://api.anthropic.com/api/oauth/profile", session.AccessToken);
             queryProfile.Headers.Add("anthropic-beta", "oauth-2025-04-20");
             var profile = await ProviderHttp.SendAsync(http, queryProfile, optional.Token).ConfigureAwait(false);
+            if (profile.Status == 429)
+            {
+                profileLimit = 429;
+                retrySeconds = profile.RetryAfter;
+            }
             if (profile.Status == 200)
             {
                 var account = ProviderJson.Get(profile.Body, "account"); var org = ProviderJson.Get(profile.Body, "organization");
@@ -185,10 +210,14 @@ internal sealed class ClaudeQuotaProvider(IClientSessionSource sessions, HttpCli
                 if (ProviderJson.Text(org, "rate_limit_tier") is { } tier && System.Text.RegularExpressions.Regex.Match(tier, @"\d+x") is { Success: true } m) plan += " " + m.Value;
             }
         }
-        catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or OperationCanceledException) { token.ThrowIfCancellationRequested(); }
-        if (!verified || sessions.Read()?.Fingerprint != session.Fingerprint) return ProviderHttp.Failure(Id, null);
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or JsonException or OperationCanceledException)
+        { token.ThrowIfCancellationRequested(); }
+        if (sessions.Read()?.Fingerprint != session.Fingerprint) return ProviderHttp.Failure(Id, null, profileLimit, retrySeconds);
+        // Keep a valid current-session quota if only the optional metadata is missing.
+        // Saved accounts must still match both identifiers before receiving any reading.
+        if (!verified) return profileLimit is null ? ProviderHttp.Failure(Id, null) : ProviderHttp.Failure(Id, session, profileLimit, retrySeconds);
         return new(Id, identity ?? session.Fingerprint, name, email, plan, DateTimeOffset.UtcNow.ToString("O"), "ok", null, quotas,
-            Resets: ResetInventoryParser.Claude(response.Body, DateTimeOffset.UtcNow));
+            HttpStatus: profileLimit, RetryAfterSeconds: retrySeconds, Resets: ResetInventoryParser.Claude(response.Body, DateTimeOffset.UtcNow));
     }
     internal static IReadOnlyList<ProviderQuota> Parse(JsonElement root)
     {
@@ -222,18 +251,29 @@ internal sealed class CursorQuotaProvider(IClientSessionSource sessions, HttpCli
     public async Task<ProviderUsage> ReadAsync(QuotaRequest request, CancellationToken token)
     {
         var session = sessions.Read(); if (session is null) return ProviderHttp.Failure(Id, null);
-        var response = await ProviderHttp.SendAsync(http, ProviderHttp.Bearer("https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage", session.AccessToken, true), token).ConfigureAwait(false);
-        if (response.Status is 401 or 403 or 429) return ProviderHttp.Failure(Id, session, response.Status, response.RetryAfter);
-        var quotas = response.Status == 200 ? Parse(response.Body) : [];
-        if (quotas.Count == 0 && ProviderJson.CursorUser(session.AccessToken) is not null)
+        try
         {
-            response = await ProviderHttp.SendAsync(http, ProviderHttp.CursorWeb("https://cursor.com/api/usage-summary", session), token).ConfigureAwait(false);
-            if (response.Status != 200) return ProviderHttp.Failure(Id, session, response.Status, response.RetryAfter);
-            quotas = Parse(response.Body, summary: true);
+            var response = await ProviderHttp.SendAsync(http, ProviderHttp.Bearer("https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage", session.AccessToken, true), token).ConfigureAwait(false);
+            if (ProviderHttp.ChangedSession(Id, sessions, session, response) is { } changed) return changed;
+            if (response.Status is 401 or 403 or 429) return ProviderHttp.Failure(Id, session, response.Status, response.RetryAfter);
+            var quotas = response.Status == 200 ? Parse(response.Body) : [];
+            if (quotas.Count == 0 && ProviderJson.CursorUser(session.AccessToken) is not null)
+            {
+                response = await ProviderHttp.SendAsync(http, ProviderHttp.CursorWeb("https://cursor.com/api/usage-summary", session), token).ConfigureAwait(false);
+                if (ProviderHttp.ChangedSession(Id, sessions, session, response) is { } replaced) return replaced;
+                if (response.Status != 200) return ProviderHttp.Failure(Id, session, response.Status, response.RetryAfter);
+                quotas = Parse(response.Body, summary: true);
+            }
+            if (quotas.Count == 0) return ProviderHttp.Failure(Id, session);
+            return new(Id, session.Fingerprint, "Cursor", session.Email, ProviderJson.Text(response.Body, "membershipType") ?? session.Plan, DateTimeOffset.UtcNow.ToString("O"), "ok", null, quotas);
         }
-        if (quotas.Count == 0) return ProviderHttp.Failure(Id, session);
-        if (sessions.Read()?.Fingerprint != session.Fingerprint) return ProviderHttp.Failure(Id, null);
-        return new(Id, session.Fingerprint, "Cursor", session.Email, ProviderJson.Text(response.Body, "membershipType") ?? session.Plan, DateTimeOffset.UtcNow.ToString("O"), "ok", null, quotas);
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (ex is HttpRequestException or HttpIOException or TimeoutException or OperationCanceledException)
+        {
+            if (sessions.Read()?.Fingerprint != session.Fingerprint) return ProviderHttp.Failure(Id, null);
+            return ProviderHttp.Failure(Id, session, ex is HttpRequestException { StatusCode: { } status } ? (int)status : null)
+                with { Error = QuotaFailure.FromException(ex) };
+        }
     }
     internal static IReadOnlyList<ProviderQuota> Parse(JsonElement root, bool summary = false)
     {

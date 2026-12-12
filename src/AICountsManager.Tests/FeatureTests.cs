@@ -208,7 +208,7 @@ internal static partial class Program
         Check(Math.Abs(pace.DailyBudget - 30 / 3.5) < .01 && pace.SecondsToEmpty < 3.5 * 86400, "Daily budget or exhaustion estimate failed.");
         Check(QuotaPace.Calculate(new UsageWindow(5, 10080, now.AddDays(7).ToUnixTimeSeconds()), now) is null, "Young window produced a misleading estimate.");
         Check(QuotaPace.Calculate(new UsageWindow(double.NaN, 300, reset), now) is null, "Non-finite usage produced a projection.");
-        Check(UsagePresentation.Countdown(now.AddDays(2).AddHours(3).ToUnixTimeSeconds(), now).StartsWith("Resets in 2d"), "Day countdown failed.");
+        Check(UsagePresentation.Countdown(now.AddDays(2).AddHours(3).ToUnixTimeSeconds(), now).StartsWith("Reinicio en 2d"), "Day countdown failed.");
         Check(UsagePresentation.Countdown(now.AddMinutes(-1).ToUnixTimeSeconds(), now) == "Pendiente de actualizar", "Expired window did not request fresh data.");
         Check(UsagePresentation.Countdown(long.MaxValue, now) == "Sin fecha", "Invalid timestamp crashed countdown.");
         return Task.CompletedTask;

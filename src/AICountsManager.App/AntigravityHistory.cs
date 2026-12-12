@@ -229,19 +229,3 @@ internal sealed class AntigravityTokenHistory(string geminiHome, string cachePat
         public Dictionary<long, GenerationTokens> Events { get; set; } = [];
     }
 }
-internal static class ProviderHistory
-{
-    public static TokenHistorySnapshot Merge(TokenHistorySnapshot codex, TokenHistorySnapshot antigravity)
-    {
-        return Merge(new Dictionary<string, TokenHistorySnapshot> { [ProviderIds.Codex] = codex, [ProviderIds.Antigravity] = antigravity });
-    }
-    public static TokenHistorySnapshot Merge(IReadOnlyDictionary<string, TokenHistorySnapshot> sources)
-    {
-        var days = sources.SelectMany(s => s.Value.Days.Select(d => (Source: s.Key, Day: d))).GroupBy(e => e.Day.Date)
-            .Select(g => new TokenDay(g.Key, g.SelectMany(e => e.Day.Models.Select(m => (Name: ProviderIds.Name(e.Source) + " · " + m.Key, m.Value)))
-                .GroupBy(m => m.Name).ToDictionary(m => m.Key, m => (long)Math.Min(long.MaxValue, m.Sum(v => (decimal)v.Value)))))
-            .OrderBy(d => d.Date).ToArray();
-        return new(days, sources.Values.Any(s => s.Partial), sources.Values.Select(s => s.UpdatedAt).FirstOrDefault(t => t is not null),
-            sources.Values.Select(s => s.Error).FirstOrDefault(e => e is not null), sources.Values.Any(s => s.CatchingUp), sources);
-    }
-}

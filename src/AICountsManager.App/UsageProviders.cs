@@ -2,38 +2,9 @@ using System.Text.Json;
 
 namespace AICountsManager;
 
-internal static class ProviderIds
-{
-    public const string Codex = "codex", Antigravity = "antigravity", Claude = "claude", Cursor = "cursor";
-    public static string Name(string id) => id == Codex ? "Codex" : id == Antigravity ? "Antigravity" : id == Claude ? "Claude" : id == Cursor ? "Cursor" : id;
-}
 internal abstract record QuotaRequest;
 internal sealed record CodexQuotaRequest(AuthSnapshot Auth, string ConfigPath) : QuotaRequest;
 internal sealed record CurrentQuotaRequest : QuotaRequest;
-internal sealed record ProviderQuota(string Id, string Group, string Label, double? UsedPercent, int? Minutes, long? ResetsAt)
-{
-    public UsageWindow Window => new(UsedPercent, Minutes, ResetsAt);
-    public double? CurrentUsed => UsedPercent is double v && double.IsFinite(v) && (ResetsAt is null || ResetsAt > DateTimeOffset.UtcNow.ToUnixTimeSeconds()) ? Math.Clamp(v, 0, 100) : null;
-}
-internal sealed record ProviderUsage(string Provider, string? Identity, string Name, string? Email, string? Plan,
-    string? CheckedAt, string Status, string? Error, IReadOnlyList<ProviderQuota> Quotas,
-    int? HttpStatus = null, int? RetryAfterSeconds = null, bool SessionLimitNotApplicable = false, string? ProfileId = null, bool IsActive = false,
-    ResetInventory? Resets = null)
-{
-    public static ProviderUsage Unavailable(string provider, string error) => new(provider, null, ProviderIds.Name(provider), null, null, null, "error", error, []);
-    public static ProviderUsage? ReadCache(JsonElement root)
-    {
-        // Optional reset metadata must not invalidate otherwise readable legacy quota data.
-        var node = System.Text.Json.Nodes.JsonNode.Parse(root.GetRawText()) as System.Text.Json.Nodes.JsonObject;
-        if (node is null) return null;
-        var resets = node["Resets"]; node.Remove("Resets");
-        var usage = node.Deserialize<ProviderUsage>();
-        return usage is null ? null : usage with { Resets = resets is null ? null : ResetInventory.ReadCache(JsonSerializer.SerializeToElement(resets)) };
-    }
-    public bool Fresh => Status == "ok" && DateTimeOffset.TryParse(CheckedAt, out var t) && DateTimeOffset.UtcNow - t < TimeSpan.FromMinutes(15);
-    // Independent account capacities cannot be added. This scalar is explicitly the most-used weekly limit.
-    public double? WeeklyUsed => Fresh ? Quotas.Where(q => q.Minutes == 10080).Select(q => q.CurrentUsed).Where(v => v.HasValue).DefaultIfEmpty(null).Max() : null;
-}
 internal interface IQuotaProvider
 {
     string Id { get; }
@@ -87,33 +58,66 @@ internal sealed class CodexQuotaProvider(IUsageClient client) : IQuotaProvider
 }
 
 // Only numeric snapshots and account display metadata are persisted, never authentication material.
+internal static class ProviderPreferences
+{
+    internal static (bool Enabled, string? Warning) Read(string path, string id, bool initial)
+    {
+        try
+        {
+            if (Directory.Exists(path)) throw new InvalidDataException("La configuración debe ser un archivo.");
+            if (new FileInfo(path).Length > 128 * 1024) throw new InvalidDataException("Preferencias demasiado grandes.");
+            using var json = JsonDocument.Parse(File.ReadAllText(path));
+            bool? enabled = null;
+            foreach (var item in json.RootElement.EnumerateObject())
+            {
+                if (!item.NameEquals(id)) continue;
+                if (enabled is not null) throw new InvalidDataException("Preferencia duplicada.");
+                enabled = item.Value.GetBoolean();
+            }
+            if (enabled is null) throw new InvalidDataException("Falta la preferencia del proveedor.");
+            return (enabled.Value, null);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return (initial, null); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or InvalidDataException)
+        {
+            return (false, $"No se puede leer {Path.GetFileName(path)}. {ProviderIds.Name(id)} está en pausa. Revisa el archivo y reinicia el gestor.");
+        }
+    }
+}
+
 internal sealed class CurrentProviderStore
 {
     private readonly IQuotaProvider? _provider;
     private readonly string _cache, _config;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private ProviderUsage? _snapshot;
+    private readonly object _stateLock = new();
     private DateTimeOffset _next;
+    private DateTimeOffset _retryAfter;
     private volatile bool _enabled;
     private int _generation;
     public string Id => _provider?.Id ?? ProviderIds.Antigravity;
     public bool Available => _provider is not null;
     public bool Enabled => _enabled;
+    internal string? ConfigurationWarning { get; }
     public ProviderUsage? Snapshot => _enabled ? Volatile.Read(ref _snapshot) : null;
     public CurrentProviderStore(AppPaths paths, IQuotaProvider? provider)
     {
-        _provider = provider; _enabled = provider?.DefaultEnabled ?? false;
+        _provider = provider;
         if (!System.Text.RegularExpressions.Regex.IsMatch(Id, "^[a-z0-9-]{1,40}$")) throw new ArgumentException("Identificador de proveedor no válido.");
         _cache = Path.Combine(paths.AppHome, "cache", "provider-" + Id + ".json");
         _config = Path.Combine(paths.AppHome, "config", "provider-" + Id + ".json");
+        if (provider is null) return;
+        var preferences = ProviderPreferences.Read(_config, Id, provider.DefaultEnabled);
+        ConfigurationWarning = preferences.Warning;
+        _enabled = preferences.Enabled;
         try
         {
-            if (File.Exists(_config)) _enabled = provider is not null && (JsonSerializer.Deserialize<Dictionary<string, bool>>(File.ReadAllText(_config))?.GetValueOrDefault(Id, provider.DefaultEnabled) ?? provider.DefaultEnabled);
-            if (provider is not null && File.Exists(_cache) && new FileInfo(_cache).Length <= 128 * 1024)
+            if (_enabled && File.Exists(_cache) && new FileInfo(_cache).Length <= 128 * 1024)
             {
                 using var document = JsonDocument.Parse(File.ReadAllText(_cache));
                 var saved = ProviderUsage.ReadCache(document.RootElement);
-                if (saved is { Quotas.Count: <= 24 } && saved.Provider == Id && saved.Quotas.All(q => q is not null))
+                if (saved?.Provider == Id)
                     _snapshot = saved with { Status = "stale", Error = "Última lectura · comprobando sesión actual" };
             }
         }
@@ -121,40 +125,57 @@ internal sealed class CurrentProviderStore
     }
     public void SetEnabled(bool enabled)
     {
-        AtomicFile.WriteText(_config, JsonSerializer.Serialize(new Dictionary<string, bool> { [Id] = enabled }));
-        Interlocked.Increment(ref _generation);
-        _enabled = enabled && Available;
-        if (!enabled) { _snapshot = null; if (File.Exists(_cache)) File.Delete(_cache); }
-        _next = DateTimeOffset.MinValue;
+        lock (_stateLock)
+        {
+            if (ConfigurationWarning is { } warning) throw new InvalidOperationException(warning);
+            if (_enabled == enabled) return;
+            AtomicFile.WriteText(_config, JsonSerializer.Serialize(new Dictionary<string, bool> { [Id] = enabled }));
+            _generation++;
+            _enabled = enabled && Available;
+            if (!enabled) { _snapshot = null; if (File.Exists(_cache)) File.Delete(_cache); }
+            _next = DateTimeOffset.MinValue;
+        }
     }
     public async Task RefreshAsync(CancellationToken token)
     {
         if (!_enabled || _provider is null || !await _gate.WaitAsync(0, token).ConfigureAwait(false)) return;
         try
         {
-            if (DateTimeOffset.UtcNow < _next) return;
-            var generation = Volatile.Read(ref _generation);
+            int generation;
+            lock (_stateLock)
+            {
+                if (!_enabled || DateTimeOffset.UtcNow < _next || DateTimeOffset.UtcNow < _retryAfter) return;
+                generation = _generation;
+            }
             ProviderUsage result;
             try { result = await QuotaQuery.ReadAsync(_provider, new CurrentQuotaRequest(), token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch (Exception ex) { result = ProviderUsage.Unavailable(_provider.Id, QuotaFailure.FromException(ex)); }
             token.ThrowIfCancellationRequested();
-            if (!_enabled || generation != Volatile.Read(ref _generation)) return;
-            // Keep an unavailable previous observation explicitly stale. Never merge limits from two identities.
-            if (result.Status == "error" && _snapshot is { } previous && (result.Identity is null || result.Identity == previous.Identity))
-                result = previous with { Status = "error", Error = result.Error, HttpStatus = result.HttpStatus, RetryAfterSeconds = result.RetryAfterSeconds, Resets = previous.Resets?.Stale() };
-            else if (result.Status == "ok" && _snapshot is { } last && result.Identity is not null && result.Identity == last.Identity)
-                result = result with { Resets = ResetInventory.Merge(result.Resets, last.Resets) };
-            _snapshot = result;
-            _next = DateTimeOffset.UtcNow.AddSeconds(result.HttpStatus == 429 ? Math.Clamp(result.RetryAfterSeconds ?? 60, 60, 86400) : 15);
-            AtomicFile.WriteText(_cache, JsonSerializer.Serialize(result));
+            lock (_stateLock)
+            {
+                // Commit atomically with respect to disabling, including the on-disk cache.
+                if (result.HttpStatus == 429)
+                    _retryAfter = DateTimeOffset.UtcNow.AddSeconds(Math.Clamp(result.RetryAfterSeconds ?? 60, 60, 86400));
+                if (!_enabled || generation != _generation) return;
+                if (result.Identity is not null && _snapshot is { } previous && result.Identity == previous.Identity)
+                {
+                    if (result.Status == "error")
+                        result = previous with { Status = "error", Error = result.Error, HttpStatus = result.HttpStatus,
+                            RetryAfterSeconds = result.RetryAfterSeconds, Resets = previous.Resets?.Stale() };
+                    else if (result.Status == "ok")
+                        result = result with { Resets = ResetInventory.Merge(result.Resets, previous.Resets) };
+                }
+                Volatile.Write(ref _snapshot, result);
+                _next = DateTimeOffset.UtcNow.AddSeconds(15);
+                AtomicFile.WriteText(_cache, JsonSerializer.Serialize(result));
+            }
         }
         finally { _gate.Release(); }
     }
 }
 
 
-internal sealed record CurrentProviderSetting(string Id, string Name, bool Enabled);
 internal sealed class CurrentProviderRegistry
 {
     private readonly Dictionary<string, CurrentProviderStore> _stores;

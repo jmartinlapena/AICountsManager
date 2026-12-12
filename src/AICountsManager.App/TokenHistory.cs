@@ -3,21 +3,10 @@ using System.Text.Json;
 
 namespace AICountsManager;
 
-internal sealed record TokenDay(string Date, IReadOnlyDictionary<string, long> Models)
-{
-    public long Total => Models.Values.Aggregate(0L, (a, b) => b > 0 && a > long.MaxValue - b ? long.MaxValue : a + b);
-}
-internal sealed record TokenHistorySnapshot(IReadOnlyList<TokenDay> Days, bool Partial, string? UpdatedAt, string? Error,
-    bool CatchingUp = false, IReadOnlyDictionary<string, TokenHistorySnapshot>? Sources = null,
-    [property: System.Text.Json.Serialization.JsonIgnore] IReadOnlySet<DateOnly>? CoveredDays = null)
-{
-    public static TokenHistorySnapshot Empty { get; } = new([], false, null, null);
-}
-
 // Counts local observations once across account changes. No network, pricing, transcripts or auth data in the cache.
 internal sealed class TokenHistory
 {
-    internal const int RetentionDays = 365;
+    internal const int RetentionDays = TokenHistorySnapshot.RetentionDays;
     private const int CacheVersion = 1, MaxLineBytes = 256 * 1024, MaxFiles = 20000;
     private readonly string _home, _cachePath;
     private readonly TimeZoneInfo _zone;
@@ -48,6 +37,7 @@ internal sealed class TokenHistory
         var now = DateTimeOffset.UtcNow;
         var cutoff = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, _zone).DateTime).AddDays(1 - RetentionDays).ToString("yyyy-MM-dd");
         bool partial = false, changed = false, catchingUp = false;
+        var sourceFound = false;
         string? error = null;
         try
         {
@@ -72,6 +62,7 @@ internal sealed class TokenHistory
             {
                 var root = Path.Combine(_home, folder);
                 if (!Directory.Exists(root) || (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) continue;
+                sourceFound = true;
                 try
                 {
                     foreach (var path in Directory.EnumerateFiles(root, "*.jsonl", options))
@@ -135,7 +126,9 @@ internal sealed class TokenHistory
                 foreach (var model in day.Value) models[model.Key] = SaturatingAdd(models.GetValueOrDefault(model.Key), model.Value);
             }
         partial |= _cache.Files.Values.Any(s => s.Uncertain);
-        var snapshot = new TokenHistorySnapshot(days.Select(p => new TokenDay(p.Key, p.Value)).ToArray(), partial, now.ToString("O"), error, catchingUp);
+        // A missing source cannot certify zero consumption. Keep any known cached observations.
+        var snapshot = new TokenHistorySnapshot(days.Select(p => new TokenDay(p.Key, p.Value)).ToArray(), partial,
+            sourceFound ? now.ToString("O") : null, error, catchingUp);
         Volatile.Write(ref _snapshot, snapshot);
         return snapshot;
     }

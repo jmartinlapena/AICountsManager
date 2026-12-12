@@ -9,6 +9,11 @@ internal sealed partial class AICountsManagerService
 
     private async Task InitializeCoreAsync(CancellationToken token)
     {
+        if (RecoveryWarning is not null)
+        {
+            if (!_disposed) NotifyStateChanged();
+            return;
+        }
         try
         {
             await _profiles.RecoverJournalAsync(token).ConfigureAwait(false);
@@ -30,8 +35,8 @@ internal sealed partial class AICountsManagerService
             if (_startWatcher)
             {
                 _authWatcher = new AuthFileWatcher(_paths.ActiveAuthPath, ReconcileActiveAuthAsync, Log);
-                _authWatcher.SetEnabled(_codexEnabled);
-                if (_codexEnabled) _authWatcher.ScheduleInitialReconciliation();
+                _authWatcher.SetEnabled(CodexEnabled);
+                if (CodexEnabled) _authWatcher.ScheduleInitialReconciliation();
             }
         }
         Log("AICountsManager iniciado con sincronizacion por eventos.", null);

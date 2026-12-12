@@ -177,6 +177,257 @@ internal static partial class Program
         var before = fixture.Digests(); await accounts.RefreshAsync(true);
         Check(before.All(p => fixture.Digests()[p.Key] == p.Value), "Reading reset inventories changed Claude sessions.");
     });
+    private static ClaudeAccount SeedClosedClaude(AppPaths paths, ClaudeFixtureStore fixture, bool expiredCode = false)
+    {
+        paths.EnsureDirectories();
+        fixture.Login(DesktopAccount);
+        AtomicFile.WriteText(Path.Combine(fixture.Code, ".credentials.json"), JsonSerializer.Serialize(new
+        {
+            claudeAiOauth = new { accessToken = "fixture-code-first", expiresAt = DateTimeOffset.UtcNow.AddHours(expiredCode ? -1 : 3).ToUnixTimeMilliseconds() }
+        }));
+        var account = new ClaudeAccount(Guid.NewGuid().ToString("N"), "Guardada", DesktopAccount, DesktopOrg, null, null);
+        var root = Path.Combine(paths.AppHome, "provider-accounts", "claude");
+        Directory.CreateDirectory(root);
+        ClaudeSessionArchive.SaveProtected(Path.Combine(root, account.Id + ".bin"), fixture.Archive.Capture());
+        AtomicFile.WriteText(Path.Combine(root, "accounts.json"), JsonSerializer.Serialize(new ClaudeAccountState([account])));
+        fixture.Archive.Apply(ClaudeSessionArchive.Empty);
+        return account;
+    }
+
+    private static Task ReviewClaudeClosedLimitsAsync() => InTemporaryStoreAsync(async paths =>
+    {
+        using var fixture = new ClaudeFixtureStore(paths);
+        SeedClosedClaude(paths, fixture);
+        var original = fixture.Handler.Reply;
+        var limited = false;
+        var calls = new List<string>();
+        fixture.Handler.Reply = async (request, token) =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("profile")) return await original(request, token);
+            var credential = request.Headers.Authorization?.Parameter ?? "";
+            calls.Add(credential);
+            if (credential == "fixture-code-first")
+            {
+                if (!limited) return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+                var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+                response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromMinutes(3));
+                return response;
+            }
+            var body = JsonNode.Parse(ClaudeFixture())!;
+            body["cedar_ember"] = ClaudeResetFixture(4);
+            return Response(body.ToJsonString());
+        };
+        ClaudeAccounts Open() => new(paths.AppHome, fixture.Archive, fixture.Http, Repository(paths).SanitizeProfileName, () => { }, (_, _) => { });
+        using (var accounts = Open())
+        {
+            await accounts.SetEnabledAsync(true);
+            await accounts.RefreshAsync(true);
+            Check(calls.SequenceEqual(["fixture-code-first", "fixture-first"]) && accounts.Accounts.Single() is { Resets.AvailableCount: 4, IsActive: false },
+                "Revoked Code access blocked a valid Desktop reading or retried the same credential.");
+        }
+        calls.Clear();
+        limited = true;
+        using var reopened = Open();
+        await reopened.RefreshAsync(true);
+        await reopened.RefreshAsync(true);
+        Check(calls.SequenceEqual(["fixture-code-first"]) && reopened.Accounts.Single() is
+            { HttpStatus: 429, RetryAfterSeconds: 180, Resets: { AvailableCount: 4, Status: "stale" } },
+            "Another session bypassed the provider wait or cleared a known reset count.");
+    });
+
+    private static Task ReviewClaudeReopenAsync() => InTemporaryStoreAsync(async paths =>
+    {
+        using var fixture = new ClaudeFixtureStore(paths);
+        SeedClosedClaude(paths, fixture);
+        ClaudeAccounts Open() => new(paths.AppHome, fixture.Archive, fixture.Http, Repository(paths).SanitizeProfileName, () => { }, (_, _) => { });
+        var original = fixture.Handler.Reply;
+        fixture.Handler.Reply = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized));
+        using (var accounts = Open())
+        {
+            await accounts.SetEnabledAsync(true);
+            await accounts.RefreshAsync(true);
+            Check(accounts.Accounts.Single() is { Quotas.Count: 0, Error: QuotaFailure.Authentication, Resets: null },
+                "Saved Claude login failure did not ask for authentication.");
+        }
+        fixture.Handler.Reply = original;
+        using (var accounts = Open())
+        {
+            Check(accounts.Accounts.Single() is { Quotas.Count: 0, CheckedAt: null, Resets: null, Error: { } hint } && hint.Contains("F5"),
+                "After a restart the first failed request was presented as a previous successful reading.");
+            await accounts.RefreshAsync(true);
+            Check(accounts.Accounts.Single() is { Status: "ok", Quotas.Count: > 0, Resets.AvailableCount: null },
+                "The saved profile could not recover without switching account.");
+        }
+        using var restored = Open();
+        var saved = restored.Accounts.Single();
+        Check(saved is { IsActive: false, Status: "stale", Quotas.Count: > 0, Error: null, CheckedAt: not null },
+            "A restored successful reading invented an error for an inactive profile.");
+        await RunOnUiThreadAsync(() =>
+        {
+            using var card = new CurrentProviderCard(new UiTheme(true, true, false));
+            card.Update(saved);
+            var notice = UiField<C.TextBlock>(card, "_notice");
+            Check(notice.Text.Contains("Última consulta") && !notice.Text.Contains("pendiente")
+                && UiField<AvailableResetsView>(card, "_resets").Visibility == W.Visibility.Collapsed,
+                "The inactive profile displayed a pending query instead of the previous timestamp.");
+            card.Update(saved with { Error = QuotaFailure.Connection });
+            Check(notice.Text == QuotaFailure.Connection, "A genuine connection failure was hidden.");
+            return Task.CompletedTask;
+        });
+    });
+
+    private static Task ReviewClaudeClosedAsync() => InTemporaryStoreAsync(async paths =>
+    {
+        using var fixture = new ClaudeFixtureStore(paths);
+        var account = SeedClosedClaude(paths, fixture);
+        var copy = Path.Combine(paths.AppHome, "provider-accounts", "claude", account.Id + ".bin");
+        var protectedBytes = File.ReadAllBytes(copy);
+        var before = fixture.Digests();
+        var original = fixture.Handler.Reply;
+        var usageCalls = 0;
+        int? count = 3;
+        fixture.Handler.Reply = async (request, token) =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("profile")) return await original(request, token);
+            usageCalls++;
+            var body = JsonNode.Parse(ClaudeFixture())!;
+            if (request.Headers.Authorization?.Parameter == "fixture-code-first" && count.HasValue)
+                body["cedar_ember"] = ClaudeResetFixture(count.Value);
+            return Response(body.ToJsonString());
+        };
+        ClaudeAccounts Open() => new(paths.AppHome, fixture.Archive, fixture.Http, Repository(paths).SanitizeProfileName, () => { }, (_, _) => { });
+        DateTimeOffset first;
+        using (var accounts = Open())
+        {
+            await accounts.SetEnabledAsync(true);
+            Check(usageCalls == 0, "Periodic refresh queried a closed account.");
+            await accounts.RefreshAsync(true);
+            await accounts.RefreshAsync(true);
+            var row = accounts.Accounts.Single();
+            Check(row is { Status: "ok", IsActive: false, Quotas.Count: > 0, Resets.AvailableCount: 3 } && usageCalls == 1,
+                "F5 did not use the saved Code session when Desktop had no reset inventory, or duplicated the query.");
+            first = row.Resets!.CheckedAtUtc;
+        }
+        count = null;
+        using (var accounts = Open())
+        {
+            await accounts.RefreshAsync(true);
+            var row = accounts.Accounts.Single();
+            Check(row is { Status: "ok", Resets: { AvailableCount: 3, Status: "stale" } } && row.Resets.CheckedAtUtc == first,
+                "Missing optional data erased the last known reset count or made it look new.");
+        }
+        count = 0;
+        using (var accounts = Open())
+        {
+            await accounts.RefreshAsync(true);
+            Check(accounts.Accounts.Single().Resets is { AvailableCount: 0, Status: "ok" }, "A confirmed empty inventory resurrected resets.");
+        }
+        Check(before.SequenceEqual(fixture.Digests()) && protectedBytes.SequenceEqual(File.ReadAllBytes(copy)),
+            "Refreshing a closed account modified an archive or signed a client in.");
+    });
+
+    private static Task ReviewClaudeClosedFallbackAsync() => InTemporaryStoreAsync(async paths =>
+    {
+        using var fixture = new ClaudeFixtureStore(paths);
+        SeedClosedClaude(paths, fixture, expiredCode: true);
+        var original = fixture.Handler.Reply;
+        var desktopOnly = true;
+        var mismatch = false;
+        fixture.Handler.Reply = async (request, token) =>
+        {
+            desktopOnly &= request.Headers.Authorization?.Parameter == "fixture-first";
+            if (request.RequestUri!.AbsolutePath.EndsWith("profile"))
+                return mismatch ? Response(JsonSerializer.Serialize(new { account = new { uuid = DesktopAccount }, organization = new { uuid = ClaudeSecond } }))
+                    : await original(request, token);
+            var body = JsonNode.Parse(ClaudeFixture())!;
+            body["cedar_ember"] = ClaudeResetFixture(mismatch ? 9 : 2);
+            return Response(body.ToJsonString());
+        };
+        ClaudeAccounts Open() => new(paths.AppHome, fixture.Archive, fixture.Http, Repository(paths).SanitizeProfileName, () => { }, (_, _) => { });
+        using (var accounts = Open())
+        {
+            await accounts.SetEnabledAsync(true);
+            await accounts.RefreshAsync(true);
+            Check(desktopOnly && accounts.Accounts.Single() is { IsActive: false, Status: "ok", Resets.AvailableCount: 2 },
+                "An expired Code session blocked a valid Desktop reading.");
+        }
+        mismatch = true;
+        using var reopened = Open();
+        await reopened.RefreshAsync(true);
+        Check(reopened.Accounts.Single() is { Status: "stale", Resets: { AvailableCount: 2, Status: "stale" } },
+            "A different organization overwrote the saved profile's resets.");
+    });
+
+    private static Task ReviewClaudeManualOverlapAsync() => InTemporaryStoreAsync(async paths =>
+    {
+        using var fixture = new ClaudeFixtureStore(paths);
+        var saved = SeedClosedClaude(paths, fixture);
+        fixture.Login(ClaudeSecond);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var original = fixture.Handler.Reply;
+        var usageCalls = 0;
+        fixture.Handler.Reply = async (request, token) =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("profile")) return await original(request, token);
+            usageCalls++;
+            var live = request.Headers.Authorization?.Parameter == "fixture-second";
+            if (live) { entered.TrySetResult(); await release.Task.WaitAsync(token); }
+            var body = JsonNode.Parse(ClaudeFixture())!;
+            body["cedar_ember"] = ClaudeResetFixture(live ? 2 : 4);
+            return Response(body.ToJsonString());
+        };
+        using var accounts = new ClaudeAccounts(paths.AppHome, fixture.Archive, fixture.Http, Repository(paths).SanitizeProfileName, () => { }, (_, _) => { });
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var automatic = accounts.SetEnabledAsync(true, timeout.Token);
+        await entered.Task.WaitAsync(timeout.Token);
+        var manual = accounts.RefreshAsync(true, timeout.Token);
+        release.TrySetResult();
+        await Task.WhenAll(automatic, manual);
+        Check(usageCalls == 2 && accounts.Accounts.Single(a => a.ProfileId == saved.Id) is { IsActive: false, Resets.AvailableCount: 4 }
+            && accounts.Accounts.Single(a => a.ProfileId is null).Resets?.AvailableCount == 2,
+            "An automatic reading swallowed the manual request or attributed live resets to an inactive profile.");
+    });
+
+    private static Task ReviewClaudeResetDisplayAsync() => RunOnUiThreadAsync(() =>
+    {
+        using var card = new CurrentProviderCard(new UiTheme(true, true, false));
+        var now = DateTimeOffset.UtcNow;
+        var other = SampleAntigravity() with { Provider = ProviderIds.Claude, ProfileId = "saved", IsActive = false,
+            CheckedAt = now.ToString("O"), Resets = ResetInventory.Unknown(now) };
+        var view = UiField<AvailableResetsView>(card, "_resets");
+        var label = UiField<C.TextBlock>(view, "_label");
+        card.Update(other, now);
+        Check(view.Visibility == W.Visibility.Collapsed && !label.Text.Contains("pendiente"),
+            "A successfully queried account with no inventory is presented as awaiting a query.");
+        var known = new ResetInventory(2, [new("full", "Reset completo", "", 2, now.AddHours(1))], now.AddHours(-2));
+        card.Update(other with { Resets = known with { AvailableCount = null, Status = "unknown", DetailsComplete = false } }, now);
+        Check(view.Visibility == W.Visibility.Visible && label.Text.Contains("parcial") && !label.Text.Contains("disponible"),
+            "Partial details were lost or displayed as a confirmed total.");
+        card.Update(other with { Resets = known.Stale() }, now);
+        Check(view.Visibility == W.Visibility.Visible && label.Text.Contains("2 resets") && label.Text.Contains("última lectura"),
+            "A previous observation is indistinguishable from a fresh inventory.");
+        card.Update(other with { Resets = known.Stale() }, now.AddHours(1));
+        Check(view.Visibility == W.Visibility.Collapsed, "An expired cached reset remains visible.");
+        return Task.CompletedTask;
+    });
+
+    private static Task ReviewResetCachePriorityAsync()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var saved = InventoryFixture(3);
+        var missing = ResetInventory.Unknown(now);
+        var merged = ResetInventory.Merge(missing.Stale(), saved);
+        Check(merged is { Status: "stale", AvailableCount: 3 } && merged.CheckedAtUtc == saved.CheckedAtUtc,
+            "An empty current-session cache erased a confirmed reading for the same profile.");
+        Check(ResetInventory.Merge(new(0, [], now), merged) is { Status: "ok", AvailableCount: 0 }
+            && ResetInventory.Merge(new(0, [], now, "unsupported"), merged)?.Status == "unsupported",
+            "A confirmed inventory must supersede the cache.");
+        Check(ResetInventory.Merge(missing with { Items = saved.Items }, missing) is { Items.Count: 1, AvailableCount: null },
+            "A blank placeholder hid the only known reset details.");
+        return Task.CompletedTask;
+    }
+
     private static Task AvailableResetUiAsync() => RunOnUiThreadAsync(() =>
     {
         foreach (var theme in new[] { new UiTheme(true, false, false), new UiTheme(false, false, false), new UiTheme(true, false, true) })

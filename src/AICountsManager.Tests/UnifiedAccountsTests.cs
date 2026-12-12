@@ -25,6 +25,8 @@ internal static partial class Program
         Check(elements.Count(e => Equals(e.Tag, "weekly-pace-marker")) == 3, "External card marker not restricted to its three weekly limits.");
         var forecasts = elements.OfType<C.TextBlock>().Where(e => Equals(e.Tag, "weekly-forecast")).ToArray();
         Check(forecasts.Length == 3 && forecasts.All(f => f.Text.StartsWith("⚠ Límite en ")), "External weekly limit forecast missing.");
+        // Cards now reuse the controls. Capture the value before the stale/empty updates.
+        var firstForecast = forecasts[0].Text;
         var week = reading.Quotas.First().Window;
         Check(forecasts[0].Text == UsagePresentation.Forecast(QuotaPace.Calculate(week, DateTimeOffset.UtcNow)!), "Provider-specific forecast diverged from common calculation.");
         var young = reading with { Quotas = reading.Quotas.Select(q => q with { ResetsAt = now.AddMinutes(q.Minutes!.Value).ToUnixTimeSeconds() }).ToArray() };
@@ -36,8 +38,9 @@ internal static partial class Program
         Check(!Descendants(card).Any(e => Equals(e.Tag, "weekly-pace-marker")), "Missing external quota shows a pace marker.");
         using var row = new AccountRow(new UiTheme(true, false, false));
         row.Update(SampleState().Profiles[0] with { Status = "ok", SessionWindow = new(75,300,now.AddHours(2).ToUnixTimeSeconds()), WeeklyWindow = week }, false);
-        var markers = UiField<C.Border[]>(row, "_markers"); var projected = UiField<C.TextBlock[]>(row, "_forecast");
-        Check(markers[0].Visibility == W.Visibility.Collapsed && projected[0].Text == "" && markers[1].Visibility == W.Visibility.Visible && projected[1].Text == forecasts[0].Text, "Codex does not use the same weekly-only calculation.");
+        var markers = row.Meters.Select(meter => meter.Marker).ToArray();
+        var projected = row.Meters.Select(meter => meter.Forecast).ToArray();
+        Check(markers[0].Visibility == W.Visibility.Collapsed && projected[0].Text == "" && markers[1].Visibility == W.Visibility.Visible && projected[1].Text == firstForecast, "Codex does not use the same weekly-only calculation.");
         return Task.CompletedTask;
     }));
     private static Task UnifiedOrderPersistsAsync() => InTemporaryStoreAsync(async paths =>

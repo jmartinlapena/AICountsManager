@@ -157,30 +157,58 @@ internal sealed class CursorTokenHistory(IClientSessionSource sessions, HttpClie
     private string? _identity;
     private DateTimeOffset _next;
     private TokenHistorySnapshot _snapshot = TokenHistorySnapshot.Empty;
-    public TokenHistorySnapshot Snapshot => _snapshot;
+    public TokenHistorySnapshot Snapshot => Volatile.Read(ref _snapshot);
+
+    private TokenHistorySnapshot Interrupted(string? fingerprint, string message)
+    {
+        if (fingerprint is null || sessions.Read()?.Fingerprint != fingerprint)
+        {
+            _identity = null;
+            return _snapshot = TokenHistorySnapshot.Empty;
+        }
+        return _snapshot = Snapshot with { Partial = true, Error = message };
+    }
+
+    private void ReadCache(string identity)
+    {
+        try
+        {
+            if (!File.Exists(cachePath) || new FileInfo(cachePath).Length >= 2 * 1024 * 1024) return;
+            var saved = JsonSerializer.Deserialize<Saved>(File.ReadAllText(cachePath));
+            if (saved?.Identity == identity && saved.Days is { Count: <= TokenHistorySnapshot.RetentionDays }
+                && saved.Days.All(d => d is not null && DateOnly.TryParseExact(d.Date, "yyyy-MM-dd", out _)
+                    && d.Models is { Count: <= 100 } && d.Models.All(m => m.Key.Length <= 120 && m.Value >= 0))
+                && saved.Days.Select(d => d.Date).Distinct().Count() == saved.Days.Count)
+                _snapshot = new(saved.Days, true, saved.CheckedAt, null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        { /* A bad local cache must not prevent a new complete reading. */ }
+    }
+
     public async Task<TokenHistorySnapshot> RefreshAsync(CancellationToken token)
     {
         if (!await _gate.WaitAsync(0, token)) return Snapshot;
+        string? fingerprint = null;
         try
         {
             var session = sessions.Read(); var user = session is null ? null : ProviderJson.CursorUser(session.AccessToken);
             if (user is null) { _identity = null; return _snapshot = TokenHistorySnapshot.Empty; }
+            fingerprint = session!.Fingerprint;
             var identity = AuthHash.Bytes(Encoding.UTF8.GetBytes(user));
             if (identity != _identity)
             {
                 _identity = identity; _snapshot = TokenHistorySnapshot.Empty; _next = DateTimeOffset.MinValue;
-                if (File.Exists(cachePath) && new FileInfo(cachePath).Length < 2 * 1024 * 1024)
-                {
-                    try { var saved = JsonSerializer.Deserialize<Saved>(File.ReadAllText(cachePath)); if (saved?.Identity == identity && saved.Days is { Count: <= 365 } && saved.Days.All(d => DateOnly.TryParseExact(d.Date, "yyyy-MM-dd", out _) && d.Models is { Count: <= 100 } && d.Models.All(m => m.Key.Length <= 120 && m.Value >= 0))) _snapshot = new(saved.Days, true, saved.CheckedAt, null); }
-                    catch (JsonException) { }
-                }
+                ReadCache(identity);
             }
             if (DateTimeOffset.UtcNow < _next) return Snapshot;
             _next = DateTimeOffset.UtcNow.AddMinutes(5);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token); deadline.CancelAfter(TimeSpan.FromSeconds(8));
             var today = DateOnly.FromDateTime(DateTime.Today); var monday = MetricsPeriods.Monday(today);
             var start = new DateTimeOffset(monday.ToDateTime(TimeOnly.MinValue)); var end = DateTimeOffset.Now;
-            var events = new List<ClientTokenEvent>(); var seen = new HashSet<string>(); int readCount = 0; bool complete = false;
+            var events = new List<ClientTokenEvent>();
+            var seen = new HashSet<string>();
+            int? expectedCount = null;
+            var complete = false;
             for (var page = 1; page <= 4; page++)
             {
                 var body = JsonSerializer.Serialize(new { startDate = start.ToUnixTimeMilliseconds().ToString(), endDate = end.ToUnixTimeMilliseconds().ToString(), page, pageSize = 500 });
@@ -188,19 +216,22 @@ internal sealed class CursorTokenHistory(IClientSessionSource sessions, HttpClie
                 if (response.Status != 200)
                 { if (response.Status == 429) _next = DateTimeOffset.UtcNow.AddSeconds(Math.Max(300, response.RetryAfter ?? 300)); break; }
                 var rows = ProviderJson.Get(response.Body, "usageEventsDisplay"); var count = ProviderJson.Number(response.Body, "totalUsageEventsCount");
-                if (rows.ValueKind != JsonValueKind.Array || count is not >= 0 || count != Math.Truncate(count.Value)) break;
+                if (rows.ValueKind != JsonValueKind.Array || count is not (>= 0 and <= 2000) || count != Math.Truncate(count.Value)) break;
+                expectedCount ??= (int)count.Value;
+                if (expectedCount != count || events.Count + rows.GetArrayLength() > expectedCount) break;
                 foreach (var row in rows.EnumerateArray())
                 {
-                    readCount++;
-                    var parsed = Parse(row); if (parsed is null) throw new InvalidDataException("Evento no compatible.");
+                    var parsed = Parse(row) ?? throw new InvalidDataException("Evento no compatible.");
                     var eventId = ProviderJson.Text(row, "id");
-                    if (eventId is null || seen.Add(eventId)) events.Add(parsed);
+                    if (eventId is not null && !seen.Add(eventId)) throw new InvalidDataException("Páginas de actividad solapadas.");
+                    events.Add(parsed);
                 }
-                if (readCount >= count) { complete = true; break; }
+                if (events.Count == expectedCount) { complete = true; break; }
                 if (rows.GetArrayLength() == 0) break;
             }
-            if (sessions.Read()?.Fingerprint != session!.Fingerprint) { _identity = null; return _snapshot = TokenHistorySnapshot.Empty; }
-            if (!complete) return _snapshot = Snapshot with { Partial = true, Error = "Historial de Cursor incompleto; se conserva la última lectura." };
+            token.ThrowIfCancellationRequested();
+            if (sessions.Read()?.Fingerprint != fingerprint) { _identity = null; return _snapshot = TokenHistorySnapshot.Empty; }
+            if (!complete) return _snapshot = Snapshot with { Partial = true, Error = "Historial de Cursor incompleto. Se conserva la última lectura." };
             var days = Snapshot.Days.Where(d => string.CompareOrdinal(d.Date, monday.ToString("yyyy-MM-dd")) < 0 && DateOnly.Parse(d.Date) >= today.AddDays(-364))
                 .Concat(ClaudeTokenHistory.ToDays(events.Where(e => string.CompareOrdinal(e.Date, monday.ToString("yyyy-MM-dd")) >= 0 && string.CompareOrdinal(e.Date, today.ToString("yyyy-MM-dd")) <= 0))).OrderBy(d => d.Date).ToArray();
             var covered = (Snapshot.CoveredDays ?? new HashSet<DateOnly>()).Where(day => day >= MetricsPeriods.Cutoff(today))
@@ -209,9 +240,10 @@ internal sealed class CursorTokenHistory(IClientSessionSource sessions, HttpClie
             AtomicFile.WriteText(cachePath, JsonSerializer.Serialize(new Saved(identity, days, _snapshot.UpdatedAt)));
             return Snapshot;
         }
-        catch (OperationCanceledException) when (!token.IsCancellationRequested) { return _snapshot = Snapshot with { Partial = true, Error = "Historial de Cursor pendiente." }; }
-        catch (Exception ex) when (ex is IOException or HttpRequestException or JsonException or UnauthorizedAccessException)
-        { return _snapshot = Snapshot with { Partial = true, Error = "No se pudo consultar el historial de Cursor." }; }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        { return Interrupted(fingerprint, "Historial de Cursor pendiente."); }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or HttpRequestException or JsonException or UnauthorizedAccessException)
+        { return Interrupted(fingerprint, "No se pudo consultar el historial de Cursor."); }
         finally { _gate.Release(); }
     }
     internal static ClientTokenEvent? Parse(JsonElement row)

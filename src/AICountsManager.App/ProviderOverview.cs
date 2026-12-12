@@ -24,8 +24,10 @@ internal sealed partial class ProviderOverview : C.Border
     private DateOnly? _lastRenderDate, _weekStart, _monthStart, _selectedWeekDay, _selectedMonthDay, _expandedWeekModels;
     private bool _dirty = true;
 
+    internal bool HasHistory => _snapshot.Days.Count != 0 || _snapshot.Error is not null || _snapshot.CatchingUp || _snapshot.Partial;
     public UsageView SelectedView { get; private set; } = UsageView.Today;
-    internal bool PickerOpen => _picker?.IsOpen == true;
+    internal C.Primitives.Popup? ActivePicker => _picker is { IsOpen: true } ? _picker : null;
+    internal bool PickerOpen => ActivePicker is not null;
     internal MetricsPeriod DisplayedPeriod { get; private set; } = new([], [], [], false, false, false);
     internal IReadOnlyList<ProviderTokenSeries> Series => DisplayedPeriod.Series;
     internal DateOnly? SelectedDay => SelectedView == UsageView.Calendar ? _selectedMonthDay : _selectedWeekDay;
@@ -38,7 +40,7 @@ internal sealed partial class ProviderOverview : C.Border
         _theme = theme;
         _todayDate = today ?? (() => DateOnly.FromDateTime(DateTime.Today));
         CornerRadius = new(13);
-        Padding = new(12, 8, 12, 8);
+        Padding = new(12, 9, 12, 8);
         Margin = new(0, 0, 0, 10);
         Child = _root;
         System.Windows.Documents.Typography.SetNumeralAlignment(_content, W.FontNumeralAlignment.Tabular);
@@ -111,8 +113,8 @@ internal sealed partial class ProviderOverview : C.Border
         var focus = (System.Windows.Input.Keyboard.FocusedElement as C.Button)?.Tag as string;
         _buttons.Clear();
         _content.Children.Clear();
-        Background = UiTheme.Brush(_theme.Dark ? M.Colors.White : M.Colors.Black, _theme.Dark ? (byte)12 : (byte)10);
-        _tabsShell.Background = UiTheme.Brush(_theme.Dark ? M.Colors.Black : _theme.Text, 18);
+        Background = _theme.CardBrush;
+        _tabsShell.Background = UiTheme.Brush(_theme.Dark ? M.Colors.Black : _theme.Muted, _theme.HighContrast ? (byte)0 : _theme.Dark ? (byte)53 : (byte)22);
         C.Button[] tabs = [_today, _week, _quotas, _calendar];
         for (var i = 0; i < tabs.Length; i++) StyleTab(tabs[i], (UsageView)i == SelectedView);
 
@@ -139,23 +141,23 @@ internal sealed partial class ProviderOverview : C.Border
 
     private void RenderToday(DateOnly today)
     {
-        Add(Label(Cap(today.ToString("dddd, d 'de' MMMM", MetricsHistory.Culture)), 10.5, color: _theme.Muted), 7);
-        Add(TokenTotal(), 2);
+        var date = Right(Cap(today.ToString("ddd, d MMM", MetricsHistory.Culture).TrimEnd('.')), 11, color: _theme.Muted);
+        Add(Pair(TokenTotal(), date, 30), 7);
 
         if (Series.Count == 0)
         {
             Add(Label(DisplayedPeriod.HasKnownTotal ? "Sin actividad hoy" : "Sin historial disponible", 10, color: _theme.Muted), 10);
             return;
         }
-        var bar = new C.Grid { Height = 4 };
+        var bar = new C.Grid { Height = 6 };
         for (var i = 0; i < Series.Count; i++)
         {
             var item = Series[i];
             if (i > 0) bar.ColumnDefinitions.Add(new() { Width = new W.GridLength(2) });
             bar.ColumnDefinitions.Add(new() { Width = new W.GridLength((double)item.Tokens, W.GridUnitType.Star) });
-            Put(bar, new C.Border { Background = ProviderBrush(item.Provider), CornerRadius = new(2) }, i * 2);
+            Put(bar, new C.Border { Background = ProviderBrush(item.Provider), CornerRadius = new(3) }, i * 2);
         }
-        Add(bar, 6);
+        Add(bar, 7, 4);
         var onlyProvider = Series.Count == 1;
         for (var i = 0; i < Series.Count; i++)
         {
@@ -164,13 +166,13 @@ internal sealed partial class ProviderOverview : C.Border
             var expanded = _modelExpansion.GetValueOrDefault(item.Provider, onlyProvider);
             var row = Columns(W.GridLength.Auto, new(1, W.GridUnitType.Star), W.GridLength.Auto, new(45), new(17));
             Put(row, Dot(item.Provider), 0);
-            Put(row, Label(ProviderIds.Name(item.Provider), 11, true), 1);
-            Put(row, Right(MetricsHistory.Number(item.Tokens), 11, true), 2);
-            Put(row, Right(Percent(item.Tokens), 10, color: _theme.Muted), 3);
+            Put(row, Label(ProviderIds.Name(item.Provider), 12, true), 1);
+            Put(row, Right(MetricsHistory.Number(item.Tokens), 12, true), 2);
+            Put(row, Right(Percent(item.Tokens), 11, color: _theme.Muted), 3);
             var arrow = Chevron("");
             Put(row, arrow, 4);
             var details = new C.Border();
-            var button = ActionButton(row, "provider-" + item.Provider, ProviderIds.Name(item.Provider), null, 23);
+            var button = ActionButton(row, "provider-" + item.Provider, ProviderIds.Name(item.Provider), null, 26);
             button.Click += (_, _) =>
             {
                 expanded = !expanded;
@@ -198,9 +200,9 @@ internal sealed partial class ProviderOverview : C.Border
         var rows = new C.StackPanel();
         foreach (var model in models)
         {
-            var count = Right(MetricsHistory.Number(model.Tokens), 10);
+            var count = Right(MetricsHistory.Number(model.Tokens), 11);
             count.Margin = new(8, 0, 0, 0);
-            rows.Children.Add(Pair(Label(model.Name, 10, color: _theme.Muted), count, 16));
+            rows.Children.Add(Pair(Label(model.Name, 11, color: _theme.Muted), count, 18));
         }
         return new C.Border { Child = rows, BorderBrush = ProviderBrush(provider),
             BorderThickness = new(2, 0, 0, 0), Padding = new(8, 0, 0, 0) };
@@ -273,10 +275,10 @@ internal sealed partial class ProviderOverview : C.Border
             var date = start.AddDays(i);
             var day = days.GetValueOrDefault(date);
             var selected = date == _selectedWeekDay;
-            var bar = new C.StackPanel { VerticalAlignment = W.VerticalAlignment.Bottom, Width = 27 };
+            var bar = new C.StackPanel { VerticalAlignment = W.VerticalAlignment.Bottom, Width = 24 };
             foreach (var provider in providerOrder)
                 if (day?.Series.FirstOrDefault(s => s.Provider == provider) is { } series)
-                    bar.Children.Add(new C.Border { Height = 35 * (double)(series.Tokens / max), Background = ProviderBrush(provider) });
+                    bar.Children.Add(new C.Border { Height = 35 * (double)(series.Tokens / max), CornerRadius = new(2), Background = ProviderBrush(provider) });
             if (day is not null && day.Total == 0)
                 bar.Children.Add(new C.Border { Height = day.Covered ? 2 : 1, Background = UiTheme.Brush(_theme.Muted, day.Covered ? (byte)85 : (byte)38) });
             var cell = new C.StackPanel();
@@ -346,7 +348,7 @@ internal sealed partial class ProviderOverview : C.Border
 
     private C.Grid Ring()
     {
-        const double diameter = 104, stroke = 11, center = diameter / 2, radius = center - stroke / 2;
+        const double diameter = 104, stroke = 10, center = diameter / 2, radius = center - stroke / 2;
         var ring = new C.Grid { Width = diameter, Height = diameter, VerticalAlignment = W.VerticalAlignment.Center };
         ring.Children.Add(new S.Ellipse { StrokeThickness = stroke, Stroke = UiTheme.Brush(_theme.Text, 25) });
         var start = -Math.PI / 2;
@@ -408,15 +410,19 @@ internal sealed partial class ProviderOverview : C.Border
         return legend;
     }
 
-    private C.StackPanel TokenTotal()
+    private C.Viewbox TokenTotal()
     {
         var number = new C.StackPanel { Orientation = C.Orientation.Horizontal };
-        number.Children.Add(Label(TotalText, 17, true));
-        var units = Label("tokens", 10, color: _theme.Muted);
+        number.Children.Add(Label(TotalText, SelectedView == UsageView.Today ? 22 : 18, true));
+        var units = Label("tokens", 11.5, color: _theme.Muted);
         units.VerticalAlignment = W.VerticalAlignment.Bottom;
         units.Margin = new(5, 0, 0, 2);
         number.Children.Add(units);
-        return number;
+        return new C.Viewbox
+        {
+            Child = number, StretchDirection = C.StretchDirection.DownOnly,
+            HorizontalAlignment = W.HorizontalAlignment.Left, Margin = new(0, 0, 6, 0)
+        };
     }
 
     private string TotalText => DisplayedPeriod.HasKnownTotal ? MetricsHistory.Number(DisplayedPeriod.Total) : "—";
@@ -470,12 +476,14 @@ internal sealed partial class ProviderOverview : C.Border
         _buttons.Add(key, button);
         return button;
     }
-    private static C.Button Tab(string text) => new() { Content = text, FontSize = 11, MinHeight = 24, Padding = new(3, 3, 3, 3) };
+    private static C.Button Tab(string text) => new() { Content = text, FontSize = 11.5, MinHeight = 26, Padding = new(1, 3, 1, 3) };
     private void StyleTab(C.Button tab, bool selected)
     {
         tab.FontWeight = selected ? W.FontWeights.SemiBold : W.FontWeights.Normal;
-        tab.Foreground = UiTheme.Brush(selected ? _theme.Text : _theme.Muted);
-        tab.Background = selected ? UiTheme.Brush(_theme.Accent, _theme.HighContrast ? (byte)64 : (byte)53) : M.Brushes.Transparent;
+        tab.Foreground = selected && _theme.HighContrast ? W.SystemColors.HighlightTextBrush : UiTheme.Brush(selected ? _theme.Text : _theme.Muted);
+        tab.Background = !selected ? M.Brushes.Transparent : _theme.HighContrast ? W.SystemColors.HighlightBrush
+            : _theme.Dark ? UiTheme.Brush(_theme.Accent, 52) : UiTheme.Brush(M.Colors.White, 154);
+        C.Primitives.Selector.SetIsSelected(tab, selected);
         W.Automation.AutomationProperties.SetHelpText(tab, selected ? "Vista seleccionada" : "Cambiar vista");
     }
 }

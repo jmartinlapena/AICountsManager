@@ -48,7 +48,7 @@ internal sealed partial class AICountsManagerService
         await MutateProfilesAsync(async () =>
         {
             RequireNoEnrollment();
-            if (!_codexEnabled) throw new InvalidOperationException("Activa Codex en Ajustes antes de añadir una cuenta.");
+            if (!CodexEnabled) throw new InvalidOperationException("Activa Codex en Ajustes antes de añadir una cuenta.");
             if (_profiles.ListProfiles().Any(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidOperationException("Ya existe una cuenta con ese nombre.");
             // Validate before interrupting a client. The same check is repeated after it exits.

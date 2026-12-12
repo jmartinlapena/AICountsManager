@@ -61,7 +61,7 @@ internal sealed class ProfileRepository
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException)
             {
-                _log($"Perfil '{profile.Name}' omitido: auth.json no es valido.", ex);
+                _log("Perfil omitido porque auth.json no es válido.", ex);
             }
         }
 
@@ -116,7 +116,7 @@ internal sealed class ProfileRepository
             if (comparison < 0)
             {
                 _log(
-                    $"Se rechazo una generacion anterior para '{profileName}' ({AuthHash.Short(incoming.ContentFingerprint)}).",
+                    "Se rechazó una generación anterior.",
                     null);
                 return false;
             }
@@ -125,7 +125,7 @@ internal sealed class ProfileRepository
                 if (!incoming.GenerationTime.HasValue && !stored.GenerationTime.HasValue)
                 {
                     _log(
-                        $"Se rechazo una generacion sin marca temporal para '{profileName}' ({AuthHash.Short(incoming.ContentFingerprint)}).",
+                        "Se rechazó una generación sin marca temporal.",
                         null);
                     return false;
                 }
@@ -273,25 +273,53 @@ internal sealed class ProfileRepository
         }
     }
 
+    // A parse/read failure must not silently enable Codex or overwrite the user's file
+    // on the next reconciliation. Recovery is retried in a fresh service instance.
+    private volatile bool _configUnavailable;
+    internal string? ConfigurationWarning => _configUnavailable
+        ? "No se puede leer app_config.json. Codex está en pausa. Revisa el archivo en la carpeta de datos y reinicia el gestor."
+        : null;
+
     public AppConfig LoadAppConfig()
     {
-        if (!File.Exists(_paths.AppConfigPath))
+        if (_configUnavailable) return DisabledConfig();
+        if (!File.Exists(_paths.AppConfigPath) && !Directory.Exists(_paths.AppConfigPath))
         {
             return new AppConfig(null, null);
         }
         try
         {
-            var node = JsonNode.Parse(File.ReadAllBytes(_paths.AppConfigPath))?.AsObject();
+            var node = JsonNode.Parse(File.ReadAllBytes(_paths.AppConfigPath)) as JsonObject
+                ?? throw new InvalidDataException("La configuración debe ser un objeto JSON.");
             return new AppConfig(
                 NormalizeProfileNameOrNull(ReadString(node, "ActiveProfile", "active_profile", "activeProfile")),
                 ReadString(node, "LastUpdatedAt", "last_updated_at", "lastUpdatedAt"),
-                ReadBool(node, "StrictVerification", "strict_verification") ?? false,
-                ReadProfileOrder(node), ReadAccountOrder(node), ReadBool(node, "CodexEnabled") ?? true);
+                ReadConfigSwitch(node, false, "StrictVerification", "strict_verification", "strictVerification"),
+                ReadProfileOrder(node), ReadAccountOrder(node), ReadConfigSwitch(node, true, "CodexEnabled", "codex_enabled", "codexEnabled"));
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or InvalidOperationException or ArgumentException)
         {
-            return new AppConfig(null, null);
+            _configUnavailable = true;
+            _log("No se pudo leer la configuración. Se conserva el archivo.", ex);
+            return DisabledConfig();
         }
+    }
+
+    private static AppConfig DisabledConfig() => new(null, null, StrictVerification: true, CodexEnabled: false);
+
+    // Missing keys are valid in earlier configurations. An explicit but invalid switch
+    // must not silently enable Codex or disable strict verification.
+    private static bool ReadConfigSwitch(JsonObject node, bool fallback, params string[] aliases)
+    {
+        bool? result = null;
+        foreach (var key in aliases)
+        {
+            if (!node.TryGetPropertyValue(key, out var item)) continue;
+            if (item is not JsonValue value || !value.TryGetValue<bool>(out var parsed) || result is not null && result != parsed)
+                throw new InvalidDataException("Preferencia no válida en app_config.json.");
+            result = parsed;
+        }
+        return result ?? fallback;
     }
 
     private static string[]? ReadAccountOrder(JsonObject? node)
@@ -299,7 +327,9 @@ internal sealed class ProfileRepository
         if (node?["AccountOrder"] is not JsonArray array) return null;
         return array.OfType<JsonValue>().Select(v => v.TryGetValue<string>(out var id) ? id : null)
             .OfType<string>().Where(id => id.Length is > 6 and <= 400 && !id.Any(char.IsControl)
-                && (id.StartsWith("codex:", StringComparison.OrdinalIgnoreCase) || id.StartsWith("provider:", StringComparison.OrdinalIgnoreCase)))
+                && (id.StartsWith("codex:", StringComparison.OrdinalIgnoreCase)
+                    || id.StartsWith("provider:", StringComparison.OrdinalIgnoreCase)
+                    || (id.StartsWith("claude:", StringComparison.OrdinalIgnoreCase) && Guid.TryParseExact(id.AsSpan(7), "N", out _))))
             .Distinct(StringComparer.OrdinalIgnoreCase).Take(10000).ToArray();
     }
     private string[]? ReadProfileOrder(JsonObject? node)
@@ -309,8 +339,11 @@ internal sealed class ProfileRepository
             .OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).Take(10000).ToArray();
     }
 
-    public void SaveAppConfig(AppConfig config) =>
+    public void SaveAppConfig(AppConfig config)
+    {
+        if (ConfigurationWarning is { } warning) throw new InvalidOperationException(warning);
         AtomicFile.WriteText(_paths.AppConfigPath, JsonSerializer.Serialize(config, JsonOptions));
+    }
 
     public UsageCacheFile LoadUsageCache()
     {
@@ -335,21 +368,29 @@ internal sealed class ProfileRepository
                 {
                     continue;
                 }
-                accounts[item.Key] = UsageWindowClassifier.NormalizeCached(new UsageRecord
+                try
                 {
-                    CheckedAt = ReadString(usage, "CheckedAt", "checked_at"),
-                    Status = ReadString(usage, "Status", "status") ?? "never_checked",
-                    Error = ReadString(usage, "Error", "error"),
-                    HttpStatus = (usage["HttpStatus"] ?? usage["http_status"]) is JsonValue status && status.TryGetValue<int>(out var code) ? code : null,
-                    RetryAfterSeconds = (usage["RetryAfterSeconds"] ?? usage["retry_after_seconds"]) is JsonValue retry && retry.TryGetValue<int>(out var seconds) ? seconds : null,
-                    Email = ReadString(usage, "Email", "email")
-                        ?? usage["account"]?["email"]?.GetValue<string?>(),
-                    PlanType = ReadString(usage, "PlanType", "plan_type"),
-                    Resets = usage["Resets"] is { } resets ? ResetInventory.ReadCache(System.Text.Json.JsonSerializer.SerializeToElement(resets)) : null,
-                    SessionLimitNotApplicable = ReadBool(usage, "SessionLimitNotApplicable", "session_limit_not_applicable") ?? false,
-                    Session = ReadUsageWindow(usage["Session"] ?? usage["session"] ?? usage["rateLimits"]?["primary"]),
-                    Weekly = ReadUsageWindow(usage["Weekly"] ?? usage["weekly"] ?? usage["rateLimits"]?["secondary"]),
-                });
+                    accounts[item.Key] = UsageWindowClassifier.NormalizeCached(new UsageRecord
+                    {
+                        CheckedAt = ReadString(usage, "CheckedAt", "checked_at"),
+                        Status = ReadString(usage, "Status", "status") ?? "never_checked",
+                        Error = ReadString(usage, "Error", "error"),
+                        HttpStatus = (usage["HttpStatus"] ?? usage["http_status"]) is JsonValue status && status.TryGetValue<int>(out var code) ? code : null,
+                        RetryAfterSeconds = (usage["RetryAfterSeconds"] ?? usage["retry_after_seconds"]) is JsonValue retry && retry.TryGetValue<int>(out var seconds) ? seconds : null,
+                        Email = ReadString(usage, "Email", "email")
+                            ?? usage["account"]?["email"]?.GetValue<string?>(),
+                        PlanType = ReadString(usage, "PlanType", "plan_type"),
+                        Resets = usage["Resets"] is { } resets ? ResetInventory.ReadCache(System.Text.Json.JsonSerializer.SerializeToElement(resets)) : null,
+                        SessionLimitNotApplicable = ReadBool(usage, "SessionLimitNotApplicable", "session_limit_not_applicable") ?? false,
+                        Session = ReadUsageWindow(usage["Session"] ?? usage["session"] ?? usage["rateLimits"]?["primary"]),
+                        Weekly = ReadUsageWindow(usage["Weekly"] ?? usage["weekly"] ?? usage["rateLimits"]?["secondary"]),
+                    });
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or FormatException or OverflowException or JsonException or ArgumentException)
+                {
+                    // A legacy or damaged entry must not erase the other accounts on the next save.
+                    _log("Se omitió una lectura de cuota no válida.", null);
+                }
             }
             return new UsageCacheFile(accounts);
         }

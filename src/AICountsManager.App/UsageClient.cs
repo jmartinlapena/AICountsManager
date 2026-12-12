@@ -10,7 +10,7 @@ internal interface IUsageClient
 
 internal sealed class UsageClient(HttpClient? http = null) : IUsageClient
 {
-    private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(15) };
+    private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) { Timeout = TimeSpan.FromSeconds(15) };
     private readonly HttpClient _http = http ?? Http;
     public async Task<UsageRecord> ReadAsync(
         AuthSnapshot snapshot,
@@ -37,23 +37,20 @@ internal sealed class UsageClient(HttpClient? http = null) : IUsageClient
             request.Headers.Add("ChatGPT-Account-Id", snapshot.AccountId);
         }
 
-        using var response = await _http.SendAsync(request, cancellationToken);
-        if (response.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+        ProviderReply response;
+        UsageRecord usage;
+        try
         {
-            return UsageRecord.FromError(QuotaFailure.Authentication) with { HttpStatus = (int)response.StatusCode };
+            response = await ProviderHttp.SendAsync(_http, request, cancellationToken).ConfigureAwait(false);
+            if (response.Status != 200)
+                return UsageRecord.FromError(QuotaFailure.FromStatus(response.Status)) with
+                { HttpStatus = response.Status, RetryAfterSeconds = response.RetryAfter };
+            usage = NormalizeWhamUsage(JsonNode.Parse(response.Body.GetRawText()));
         }
-        if (!response.IsSuccessStatusCode)
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidDataException or ArgumentException)
         {
-            var retry = response.Headers.RetryAfter;
-            var seconds = retry?.Delta?.TotalSeconds ?? (retry?.Date - DateTimeOffset.UtcNow)?.TotalSeconds ?? 60;
-            return UsageRecord.FromError(QuotaFailure.FromStatus((int)response.StatusCode)) with
-            { HttpStatus = (int)response.StatusCode, RetryAfterSeconds = (int)Math.Clamp(seconds, 1, 86400) };
+            return UsageRecord.FromError(QuotaFailure.InvalidResponse);
         }
-
-        JsonNode? json;
-        try { json = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken)); }
-        catch (System.Text.Json.JsonException) { return UsageRecord.FromError(QuotaFailure.InvalidResponse); }
-        var usage = NormalizeWhamUsage(json);
         if (usage.Status != "ok") return usage;
         // An optional inventory failure must never discard a successful quota reading.
         var budget = TimeSpan.FromSeconds(10) - started.Elapsed;
@@ -73,7 +70,7 @@ internal sealed class UsageClient(HttpClient? http = null) : IUsageClient
             usage = usage with { Resets = reading.AvailableCount is null && usage.Resets?.AvailableCount is not null
                 ? usage.Resets with { HttpStatus = reading.HttpStatus, RetryAfterSeconds = reading.RetryAfterSeconds } : reading };
         }
-        catch (Exception ex) when (ex is HttpRequestException or IOException or System.Text.Json.JsonException or OperationCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or System.Text.Json.JsonException or OperationCanceledException)
         { cancellationToken.ThrowIfCancellationRequested(); }
         return usage;
     }

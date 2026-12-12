@@ -173,7 +173,7 @@ internal static partial class Program
                 var remaining = quota.CurrentUsed is double used ? 100 - used : (double?)null;
                 row.Update(SampleProfile("Codex",true) with { SessionWindow=window,WeeklyWindow=null,SessionRemainingPercent=remaining,CheckedAt=now.ToString("O") },false);
                 external.Update(SampleAntigravity() with { CheckedAt=now.ToString("O"),Quotas=[quota] });
-                var badges = new[] { UiField<QuotaResetBadge[]>(row,"_resetBadges")[0], QuotaElements(external).OfType<QuotaResetBadge>().Single() };
+                var badges = new[] { row.Meters[0].Badge, QuotaElements(external).OfType<QuotaResetBadge>().Single() };
                 foreach(var badge in badges)
                 {
                     Check((badge.Visibility == W.Visibility.Visible) == (scenario is "unused" or "elapsed"), "Reset badge differs between providers or retained a previous state.");

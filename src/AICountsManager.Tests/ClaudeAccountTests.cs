@@ -167,6 +167,8 @@ internal static partial class Program
         var state = service.BuildDashboardState();
         Check(state.OrderedAccounts.Count == 2 && state.OrderedAccounts.Select(a => a.Id).Distinct().Count() == 2, "Claude accounts collided in ordering.");
         await service.SetAccountOrderAsync(state.OrderedAccounts.Reverse().Select(a => a.Id).ToArray());
+        Check(service.BuildDashboardState().OrderedAccounts.Select(a => a.Id).SequenceEqual(state.OrderedAccounts.Reverse().Select(a => a.Id)),
+            "The reordered Claude accounts were not restored from the saved configuration.");
         form.ApplyState(service.BuildDashboardState()); form.ShowSettings(true);
         Check(((System.Windows.Controls.StackPanel)form.Visual.FindName("OrderList")).Children.Count == 2, "Settings lost a Claude account.");
         var cards = UiField<Dictionary<string,CurrentProviderCard>>(form,"_externalRows");

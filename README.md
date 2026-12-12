@@ -6,9 +6,17 @@ Gestor ligero de cuentas y consumo de herramientas de IA para la bandeja de Wind
 
 La aplicación está hecha en C#: WinForms gestiona la bandeja del sistema y WPF dibuja el panel translúcido. Permite alternar entre sesiones locales de Codex y Claude conservando la organización local de trabajo, sin una ventana permanente en la barra de tareas.
 
-## Instalar sin compilar
+## Panel y cuentas
 
-Usa `AICountsManager-3.4.1-win-x64-Setup.exe` en equipos Intel/AMD, o `win-arm64` en Windows ARM. Se instala para tu usuario, crea el acceso directo y permite desinstalar desde Configuración de Windows. No necesita administrador, SDK, Python ni instalar .NET: el runtime .NET 10 LTS viene incluido.
+- **Hoy** muestra el total de tokens y su reparto. Pulsa un proveedor para abrir su desglose por modelo.
+- **Semana** permite elegir un día y **Cuotas** reparte los tokens de esa semana por proveedor. Las tarjetas muestran los límites de cada cuenta.
+- **Calendario** muestra la actividad diaria. Pulsa una fecha para ver su desglose o el mes para abrir el selector de meses y años.
+- **Cuentas** incluye todos los perfiles de los proveedores habilitados. El pie resume el estado de las cuentas y el próximo reinicio. Las tarjetas siguen el color y la transparencia del panel.
+- **F5** actualiza las cuotas y los resets de las cuentas guardadas, incluidas las de Claude con una sesión válida.
+
+## Distribución de la aplicación de bandeja
+
+Usa el instalador de la versión elegida para tu arquitectura, `win-x64` en Intel/AMD o `win-arm64` en Windows ARM. La aplicación se instala para tu usuario y crea un acceso directo. El paquete incluye el runtime y admite desinstalación desde Configuración de Windows.
 
 También se genera un `Portable.zip`: descomprime **todo** el ZIP y ejecuta `AICountsManager.exe`. No copies solo el EXE. Requiere Windows 10 2004 (19041) o posterior / Windows 11; no funciona en macOS o Linux.
 
@@ -33,6 +41,7 @@ La gestión de cuentas utiliza un contrato común y capacidades explícitas, con
 - Las cuentas de Codex y Claude muestran sus resets acumulados entre la identidad y las cuotas. La fila se oculta si no hay ninguno; al desplegarla aparecen el tipo, los límites afectados y la caducidad en la zona horaria actual de Windows.
 - Si el próximo reset conocido caduca dentro de siete días o menos, la fila plegada muestra «Caduca pronto» y el tiempo restante en amarillo. Las caducidades posteriores no generan ese aviso.
 - Actualizar/F5 consulta también los resets de todas las cuentas guardadas, conservando los límites de concurrencia y las pausas del proveedor. No activa cuentas ni abre clientes.
+- Para un perfil guardado de Claude se prefiere la sesión válida de Code y, si falta o ha caducado, se usa Desktop cuando está disponible. Si Claude omite el inventario, se muestra la última lectura confirmada de esa cuenta, con su antigüedad. Sin datos previos se oculta la fila. Una confirmación de cero retira los resets anteriores.
 - Los avisos de una sola línea diferencian conexión, autenticación, servicio y tiempo de espera. Un fallo conserva la última lectura de cuotas y resets, también en una sesión de Claude todavía no registrada.
 - Se reutilizan las cachés, el ciclo de consulta y el reloj visible existentes. No se añaden temporizadores, sondeos de conectividad ni procesos auxiliares. [Implementación](docs/available-resets.md) · [Validación y distribución](docs/VALIDATION-3.4.0.md).
 
@@ -50,6 +59,7 @@ Solo el equipo que genera las versiones necesita el SDK .NET 10 de `global.json`
 ## Estructura del repositorio
 
 - `src/AICountsManager.App/`: lógica de sesiones, bandeja WinForms e interfaz WPF.
+- `src/AICountsManager.Tests/` contiene las pruebas de regresión y los renderizados WPF.
 - `assets/`: iconos y recursos estaticos usados por la app.
 - `scripts/`: scripts de build y publicacion.
 - `run.py`: wrapper minimo para ejecutar `dotnet run`.
@@ -59,35 +69,35 @@ Solo el equipo que genera las versiones necesita el SDK .NET 10 de `global.json`
 ## Uso diario
 
 - Clic izquierdo en el icono: abre o cierra el widget.
-- Clic derecho: muestra la opcion `Salir`.
+- El clic derecho permite abrir el panel, actualizar las cuotas y salir.
 - El botón Activar cambia al perfil guardado, con confirmación previa.
 - Actualizar (o F5) consulta las cuotas de todas las cuentas guardadas y actualiza el histórico local de tokens. Escape oculta el panel.
 - El cambio requiere que el cliente correspondiente esté cerrado. No abre ni cierra aplicaciones automáticamente y no depende de los otros proveedores.
 - Al activar otra cuenta guardada, su organización local se sustituye por la de la cuenta saliente: proyectos y chats locales de Codex, e índices de sesiones de Code en Claude Desktop. No copia carpetas ni transcripciones. [Alcance, respaldo y recuperación](docs/LOCAL-ORGANIZATION.md).
 - Si Codex esta cerrado, el cambio preserva la sesión sin abrir la aplicación; el modo estricto puede usar un app-server temporal.
 - Un watcher de `auth.json` guarda inmediatamente las renovaciones de tokens en el perfil que coincide por identidad.
-- Cada 5 minutos solo se actualizan los porcentajes de la cuenta activa. Esta tarea no copia `auth.json`, no guarda perfiles y no crea backups.
+- Cada cinco minutos el gestor consulta las cuotas de las sesiones activas de los proveedores habilitados. Puedes actualizar todas las cuentas a mano.
 - Las cuentas no activas muestran su última consulta conjunta; los fallos conservan la lectura previa y su antigüedad.
-- El tooltip de la bandeja muestra el perfil activo y el porcentaje restante de la ventana de sesion cuando hay datos.
+- El texto de la bandeja resume el saldo principal de cada cuenta activa en el orden de los proveedores en Ajustes.
 
 ## Actividad y cuotas (2.2)
 
 - La ventana WPF se crea al primer clic en la bandeja, no al arrancar ni por eventos de actualización. El reloj del panel permanece detenido mientras está oculto.
-- Panel compacto de 382 DIP, tarjetas sombreadas y Acrylic nativo. Conserva la transparencia de Windows y respeta su configuración de accesibilidad. Los tonos de sesión/semanal se derivan del acento del sistema; el fondo sigue el tema de la barra de tareas.
-- «Tu actividad» suma tokens diarios entre cuentas. Hoy/Semana y las flechas permiten recorrer hasta 365 días; las semanas son de lunes a domingo en la zona horaria local, independientes de los resets de cuota. «Modelos» despliega el reparto observado sin consultas adicionales.
-- El histórico se obtiene de `CODEX_HOME/sessions` y `archived_sessions`. No es un total de facturación ni incluye otros equipos, nube o registros eliminados antes de indexarlos. «Sin modelo» conserva consumo sin modelo identificable. La caché guarda contadores y posiciones, nunca conversaciones ni credenciales.
+- El panel adapta sus 382 DIP al monitor. Los colores identifican a cada proveedor y el fondo sigue la barra de tareas. Windows controla la transparencia y el alto contraste.
+- El historial conserva hasta 365 días. Las semanas van de lunes a domingo según la hora local y son independientes del reinicio de cada cuota. Los desgloses usan los datos ya cargados.
+- El histórico de Codex se obtiene de `CODEX_HOME/sessions` y `archived_sessions`. No es un total de facturación ni incluye otros equipos, nube o registros eliminados antes de indexarlos. «Sin modelo» conserva consumo sin modelo identificable. La caché guarda contadores y posiciones, nunca conversaciones ni credenciales.
 - Los contadores acumulados se convierten en incrementos para evitar duplicados; cambiar de cuenta no reinicia el histórico. Archivar un archivo no lo cuenta dos veces. Las fronteras de historial heredado en forks/subagentes se excluyen cuando están presentes. Si falta historial, se muestran los tokens observados. Una fecha sin datos confirmados se distingue de un día con cero tokens.
 - Primera indexación por bloques de hasta 16 MiB / aproximadamente 1,5 s (el bloque de E/S en curso y la escritura del índice pueden finalizar después). Continúa cada 10 s mientras el panel esté visible. Se cancela al ocultarlo y se reanuda al abrirlo. Un índice completo solo se actualiza al abrir o pulsar Actualizar: no hay vigilancia continua de conversaciones en segundo plano. La caché se limita a 24 MiB y 20.000 fuentes.
 - Actualización conjunta de Codex: máximo dos consultas HTTP simultáneas, 12 s por cuenta y 60 s por lote. No cambia la cuenta activa, no abre/cierra Codex y no renueva tokens. Una sesión rechazada requiere reautenticación mediante el flujo existente. Los errores por cuenta no impiden actualizar las demás. Un 429 detiene las cuentas pendientes y respeta Retry-After (mínimo 60 s); otros lotes tienen una pausa de 15 s.
 - Las barras muestran **porcentaje restante**. La marca vertical indica el restante esperado con reparto uniforme a lo largo de la ventana. Para la cuota semanal equivale a 100/7 ≈ 14,3 puntos porcentuales por día.
-- «≈X% al reset» y «Límite en …» extrapolan el consumo medio desde el inicio de la ventana; no son límites oficiales ni predicciones garantizadas. Se ocultan con datos antiguos, errores o al inicio de una ventana. Los resets se muestran como `Resets in Xd Xh` / `Xh Xm`; al vencer se pide actualizar sin inventar un nuevo saldo.
+- «≈X% al reset» estima el saldo semanal que quedará al final del periodo si se mantiene el ritmo observado. «Límite en …» avisa de un posible agotamiento anticipado. La previsión se oculta cuando faltan datos recientes. «Reinicio en …» indica el tiempo restante hasta la próxima renovación.
 - Inspiración visual: [OpenUsage](https://github.com/robinebers/openusage). Implementación propia en los controles WPF existentes, sin descargar ni ejecutar esa herramienta y sin bibliotecas de gráficos nuevas.
 
 ## Ajustes de interfaz (2.2.1)
 
 - Encabezado «AICountsManager» con el símbolo vectorial de la aplicación, blanco en tema oscuro y oscuro en tema claro. Añadir cuenta es el botón «+» junto a Actualizar.
-- Ajustes permite subir y bajar cuentas. El orden se guarda en `ProfileOrder`, permanece al cambiar de cuenta y acompaña los renombrados. Las cuentas nuevas se añaden al final; las eliminadas desaparecen del orden.
-- El pie muestra la proporción de cuentas con cuotas recientes, la antigüedad de la última lectura y el próximo reset conocido.
+- Ajustes permite ordenar los perfiles de Codex y Claude junto a las sesiones actuales. `AccountOrder` conserva sus posiciones y `ProfileOrder` mantiene la compatibilidad con los perfiles de Codex.
+- El pie resume las cuentas visibles, la antigüedad de su última lectura y el reinicio más próximo.
 - Menú contextual con estilos propios, sin el margen blanco de iconos/marcas del menú clásico. Conserva navegación por teclado y estados deshabilitados.
 - Las notificaciones de tema no vuelven a aplicar el material DWM cuando el tema no ha cambiado.
 
@@ -117,7 +127,7 @@ Solo el equipo que genera las versiones necesita el SDK .NET 10 de `global.json`
 ## Orden conjunto y ritmo semanal (2.3.1)
 
 - Ajustes → Orden de las cuentas incluye Codex y los proveedores conectados, con sus logos. Sus tarjetas comparten una única lista y pueden intercalarse. El orden existente de Codex se conserva al migrar; renombrar, actualizar o cambiar de sesión no altera las posiciones. Los proveedores temporalmente desactivados conservan su posición al volver a conectarse.
-- `AccountOrder` identifica los perfiles de Codex y las sesiones actuales de proveedores por claves distintas; `ProfileOrder` mantiene la compatibilidad. Ordenar no modifica credenciales ni permite cambiar cuentas de proveedores externos.
+- `AccountOrder` utiliza claves distintas para Codex, los perfiles guardados de Claude y las sesiones de los demás proveedores. Al cambiar el orden se mantienen las posiciones de los proveedores desactivados.
 - La referencia recomendada y la previsión se calculan exclusivamente para ventanas semanales de 10.080 minutos. OpenAI, Antigravity y los futuros adaptadores usan la misma fórmula y presentación. Las ventanas de cinco horas solo muestran consumo y reset.
 - La raya semanal se muestra desde el comienzo de una ventana válida; la previsión mantiene la protección contra datos prematuros (primer 3 % de la semana). Datos desconocidos, vencidos o antiguos no producen marcas ni previsiones.
 - No se añaden consultas, tareas en segundo plano ni temporizadores.
@@ -147,8 +157,8 @@ Solo el equipo que genera las versiones necesita el SDK .NET 10 de `global.json`
 - El alta pendiente se captura por eventos de `auth.json` y sobrevive a un reinicio del gestor. `Cancelar alta` restaura la cuenta anterior; si el nuevo inicio de sesión ya terminó, conserva esa nueva cuenta. Las cuentas existentes no se borran ni se revocan.
 - Ajustes → Proveedores permite desactivar también Codex: oculta sus cuentas e histórico, detiene su watcher y evita consultas y exploraciones del historial. Los perfiles y su orden se conservan y se recuperan al activarlo. Completa o cancela un alta antes de desactivar su proveedor.
 - El menú `…` de cada cuenta permite renombrar o eliminar un perfil.
-- `Verificar la sesión antes de abrir Codex` activa el modo estricto. Este llama temporalmente a `account/read` con `refreshToken: true`; el modo rapido difiere esa comprobacion hasta que Codex se abra.
-- `Abrir carpeta de datos`, dentro de Ajustes, abre el almacenamiento local.
+- «Verificar al cambiar de cuenta en Codex» activa la verificación estricta mediante un servidor temporal. Puede tardar unos segundos.
+- «Carpeta de datos» y «Registros» abren las carpetas correspondientes desde Ajustes. Si el gestor detecta un archivo de configuración o un alta de Codex ilegibles, muestra el nombre del archivo y deja Codex en pausa hasta que se repare el archivo y se reinicie el gestor.
 - La app puede crear un acceso directo de inicio en Windows para arrancar con la sesion del usuario.
 - Si `CODEX_HOME` no esta definido, se usa `%USERPROFILE%\\.codex`.
 
@@ -192,8 +202,6 @@ El diario transaccional de Codex no contiene tokens y permite reconciliar un cam
 
 ## Desarrollo
 
-Ruta recomendada:
-
 ```cmd
 scripts\run_dev.cmd
 ```
@@ -218,6 +226,8 @@ Pruebas de regresion (usan exclusivamente credenciales ficticias y directorios t
 dotnet run --project src\AICountsManager.Tests\AICountsManager.Tests.csproj
 ```
 
+Para ejecutar el grupo de regresiones de cuentas, cuotas e interfaz, añade `-- --review-tests` al comando de pruebas.
+
 ## Generar una distribución
 
 ```powershell
@@ -226,7 +236,7 @@ pwsh ./scripts/build_release.ps1
 pwsh ./scripts/build_release.ps1 -Dotnet C:/herramientas/dotnet.exe -Iscc 'C:/Program Files (x86)/Inno Setup 6/ISCC.exe'
 ```
 
-Ejecuta las pruebas y genera ambas arquitecturas en `artifacts/releases/3.4.1/`: instaladores, ZIP portables, manifiestos y `SHA256SUMS.txt`. Comprueba versión de DLL, arquitectura del EXE y dependencias autocontenidas. En la arquitectura del equipo ejecuta `--self-test`: carga WPF, icono y SQLite sin abrir perfiles ni iniciar la bandeja. No modifica la instalación en ejecución. Para repetir una versión, retira primero su carpeta de salida o incrementa la versión.
+El script lee la versión del proyecto y genera los instaladores, ZIP portables, manifiestos y sumas SHA-256 en `artifacts/releases/<versión>/`. Comprueba la arquitectura y las dependencias de ambos paquetes. En la arquitectura nativa, `--self-test` carga WPF, el icono y SQLite sin abrir perfiles ni iniciar la bandeja.
 
 `-SigningThumbprint` y `-SignTool` permiten firmar aplicación e instalador con un certificado de publicación. Sin ellos, el manifiesto registra `Signed: false`. El proceso ya no depende del hash de un EXE aceptado en un ordenador concreto.
 
@@ -245,7 +255,7 @@ El workflow `.github/workflows/release.yml` ejecuta el mismo flujo en Windows y 
 
 - Tema claro u oscuro según la barra de tareas (`SystemUsesLightTheme`), aunque las aplicaciones usen otro tema. Cuando Windows aplica un color de acento a la barra, el panel incorpora ese matiz. Alto contraste respeta los colores del sistema.
 - Acrylic nativo de DWM en Windows 11 22H2 o posterior cuando los efectos de transparencia están activos. El fondo y las filas WPF dejan pasar el material del compositor; texto y barras permanecen nítidos. En otros casos se usa un fondo sólido legible.
-- Panel compacto con dos barras horizontales por cuenta, porcentajes restantes alineados, reinicios junto a las etiquetas y acciones en la cabecera. Los perfiles existentes no necesitan migración.
+- Todas las tarjetas usan el mismo control de cuota. El saldo restante está debajo de la barra a la izquierda, el tiempo de reinicio a la derecha y la previsión semanal encima. Si el proveedor confirma que el plan solo tiene límite semanal, se oculta la sesión de cinco horas.
 - El panel se abre en el monitor del cursor y ajusta su tamaño al área de trabajo.
 - Las filas se reutilizan al actualizar; al retirar perfiles se liberan sus controles y menús.
 - El consumo muestra porcentajes restantes, fechas de reinicio, errores y antigüedad del dato. Un reinicio vencido muestra «Sin datos» hasta una nueva consulta, nunca un 100 % supuesto.

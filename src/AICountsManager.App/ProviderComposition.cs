@@ -12,7 +12,11 @@ internal sealed class ProviderComposition : IDisposable
         IEnumerable<IQuotaProvider>? additional, ClaudeAccounts? claude, Func<string, string> name,
         Action changed, Action<string, Exception?> log)
     {
-        var cursor = new CursorSessionSource(CursorSessionSource.Database);
+        defaults &= !paths.Isolated;
+        var cursor = new CursorSessionSource(paths.Isolated
+            ? Path.Combine(paths.AppHome, "cursor", "state.vscdb") : CursorSessionSource.Database);
+        if (paths.Isolated) geminiHome ??= Path.Combine(paths.AppHome, "gemini");
+        var claudeHome = paths.Isolated ? Path.Combine(paths.AppHome, "claude") : ClaudeSessionSource.Home;
         var primary = current ?? (defaults ? AntigravityCloudProvider.Create() : null);
         var extras = additional ?? (defaults ? new IQuotaProvider[] { new CursorQuotaProvider(cursor, _http) } : []);
         Current = new CurrentProviderRegistry(paths, (primary is null ? Array.Empty<IQuotaProvider>() : [primary]).Concat(extras));
@@ -22,10 +26,13 @@ internal sealed class ProviderComposition : IDisposable
         Histories = new()
         {
             [ProviderIds.Antigravity] = new AntigravityTokenHistory(geminiHome ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gemini"), Path.Combine(paths.AppHome, "cache", "antigravity_history.json")),
-            [ProviderIds.Claude] = new ClaudeTokenHistory(ClaudeSessionSource.Home, Path.Combine(paths.AppHome, "cache", "claude_history.json")),
+            [ProviderIds.Claude] = new ClaudeTokenHistory(claudeHome, Path.Combine(paths.AppHome, "cache", "claude_history.json")),
             [ProviderIds.Cursor] = new CursorTokenHistory(cursor, _http, Path.Combine(paths.AppHome, "cache", "cursor_history.json"))
         };
     }
+
+    internal string? ConfigurationWarning => Current.Stores.Select(s => s.ConfigurationWarning).FirstOrDefault(w => w is not null)
+        ?? Claude?.ConfigurationWarning;
 
     internal IEnumerable<IAccountProvider> AccountProviders(AccountOperationCoordinator operations, Action changed, Func<CancellationToken, Task> initialize)
     {

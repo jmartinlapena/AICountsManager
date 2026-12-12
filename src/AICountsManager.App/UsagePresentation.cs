@@ -25,6 +25,40 @@ internal sealed record QuotaPace(double ExpectedRemaining, double ProjectedUsed,
 
 internal static class UsagePresentation
 {
+    internal const string UnknownQuotaError = "No se ha podido actualizar";
+    internal static string Latest(IEnumerable<string?> timestamps, DateTimeOffset? at = null)
+    {
+        var now = at ?? DateTimeOffset.UtcNow;
+        var limit = now.AddMinutes(1);
+        DateTimeOffset? latest = null;
+        foreach (var value in timestamps)
+            if (DateTimeOffset.TryParse(value, out var stamp) && stamp <= limit && (latest is null || stamp > latest))
+                latest = stamp;
+        return FormatRelative(latest?.ToString("O"), now);
+    }
+    internal static string FormatRelative(string? checkedAt, DateTimeOffset? at = null)
+    {
+        var now = at ?? DateTimeOffset.UtcNow;
+        if (!DateTimeOffset.TryParse(checkedAt, out var time) || time > now.AddMinutes(1))
+        {
+            return "Sin datos recientes";
+        }
+        var delta = now - time;
+        if (delta.TotalMinutes < 1)
+        {
+            return "Actualizado ahora";
+        }
+        if (delta.TotalMinutes < 60)
+        {
+            return $"Hace {Math.Max(1, (int)delta.TotalMinutes)} min";
+        }
+        if (delta.TotalHours < 24)
+        {
+            return $"Hace {(int)delta.TotalHours} h";
+        }
+        return delta.TotalDays < 2 ? "Hace 1 día" : $"Hace {(int)delta.TotalDays} días";
+    }
+
     public static string Percent(double value) => double.IsFinite(value) ? $"{Math.Clamp(value, 0, 100):0}%" : "—";
     public static string Forecast(QuotaPace pace) => pace.ProjectedUsed > 100 && pace.SecondsToEmpty is double seconds
         ? "⚠ Límite en " + Duration(seconds)
@@ -34,15 +68,15 @@ internal static class UsagePresentation
         if (reset is null) return "Sin fecha";
         try
         {
-            var delta = DateTimeOffset.FromUnixTimeSeconds(reset.Value) - now;
-            if (delta <= TimeSpan.Zero) return "Pendiente de actualizar";
-            return "Resets in " + Duration(delta.TotalSeconds);
+            var seconds = DateTimeOffset.FromUnixTimeSeconds(reset.Value).ToUnixTimeSeconds() - now.ToUnixTimeSeconds();
+            return seconds <= 0 ? "Pendiente de actualizar" : "Reinicio en " + Duration(seconds);
         }
         catch (ArgumentOutOfRangeException) { return "Sin fecha"; }
     }
     public static string Duration(double seconds)
     {
-        if (seconds < 60) return "<1m";
+        if (seconds < 60) return "<1 min";
+        if (seconds < 3600) return $"{(int)(seconds / 60)} min";
         var span = TimeSpan.FromSeconds(Math.Min(seconds, TimeSpan.MaxValue.TotalSeconds / 2));
         return span.TotalDays >= 1 ? $"{(int)span.TotalDays}d {span.Hours}h" : $"{(int)span.TotalHours}h {span.Minutes}m";
     }
@@ -60,16 +94,18 @@ internal sealed record QuotaDisplay(double? Remaining, string RemainingText, str
     public QuotaSeverity Severity => Remaining is double r
         ? r <= 10 ? QuotaSeverity.Critical : (r <= 20 || AtRisk) ? QuotaSeverity.Warning : QuotaSeverity.Normal
         : QuotaSeverity.Normal;
+    internal static bool Recent(DateTimeOffset observed, DateTimeOffset now) =>
+        observed <= now.AddMinutes(1) && now - observed < TimeSpan.FromMinutes(15);
     internal static QuotaResetNotice ResetState(UsageWindow? window, bool fresh, DateTimeOffset now, string? checkedAt)
     {
         if (window?.WindowDurationMins is not (300 or 10080) || window.ResetsAt is not long reset
             || reset <= 0 || reset > DateTimeOffset.MaxValue.ToUnixTimeSeconds()) return QuotaResetNotice.None;
-        // Retain an expired reading as an estimate; never invent its new balance or reset.
+        // An elapsed window can only show a pending reset until the next reading.
         if (reset <= now.ToUnixTimeSeconds()) return QuotaResetNotice.Expected;
         if (!fresh || window.UsedPercent != 0) return QuotaResetNotice.None;
         var observed = now;
         if (checkedAt is not null && !DateTimeOffset.TryParse(checkedAt, out observed)) return QuotaResetNotice.None;
-        if (observed > now.AddMinutes(1) || now - observed > TimeSpan.FromMinutes(15)) return QuotaResetNotice.None;
+        if (!Recent(observed, now)) return QuotaResetNotice.None;
         // Compare the full window with its observation time, not with the rounded label or the clock tick.
         return Math.Abs(reset - observed.ToUnixTimeSeconds() - window.WindowDurationMins.Value * 60L) <= 60
             ? QuotaResetNotice.Unused : QuotaResetNotice.None;

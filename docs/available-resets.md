@@ -21,7 +21,11 @@ Una desconexión mantiene las últimas cuotas y resets, también para la sesión
 
 Codex conserva `/wham/usage` y consulta `/wham/rate-limit-reset-credits` con el mismo token y `ChatGPT-Account-Id` cuando necesita detalles. Si la respuesta de cuotas ya contiene el inventario completo, se evita la segunda consulta. El detalle tiene un máximo de tres segundos y se omite cuando la cuota ya ha consumido el presupuesto opcional de diez segundos, dejando margen dentro del límite existente de doce segundos por cuenta. Un error del detalle conserva la cuota; `429` detiene y aplaza el resto del lote respetando `Retry-After`.
 
-Claude consulta `/api/oauth/usage?cedar_ember=1`, con `anthropic-beta: oauth-2025-04-20` y el identificador compatible `claude-cli/2.1.316 (external, cli)`, verificado con una sesión Desktop. Es una capacidad interna: un rechazo `400`/`403` permite una sola consulta de compatibilidad sin el parámetro; `401` y `429` no se reintentan. No se ejecuta Claude para detectar versiones ni se renuevan sus tokens. La verificación de identidad y organización existente sigue vigente.
+La consulta de Claude solicita el inventario opcional con las cuotas. Si el servicio devuelve 400 o 403, se permite una consulta de compatibilidad sin el parámetro. Una respuesta 429 detiene el lote y se respeta la pausa indicada. No se repite una solicitud con la misma sesión tras un 401.
+
+Al pulsar Actualizar o F5, una consulta manual que coincide con la automática espera su turno dentro del plazo del lote. Para cada perfil guardado se prefiere la sesión vigente de Claude Code igual que en la cuenta abierta. Si falta o ha caducado se usa la sesión de Desktop disponible. Si Code devuelve 401 y existe otra sesión independiente y vigente de Desktop para ese perfil, se intenta con ella una vez. No se abre Claude, se cambia de cuenta ni se renuevan credenciales. Para atribuir una lectura a una cuenta guardada deben coincidir la cuenta y la organización de su perfil.
+
+Una lectura de cuotas puede llegar sin inventario. La tarjeta conserva la fecha y los resets aún vigentes de la última lectura confirmada de ese perfil y los identifica como anteriores. Si solo hay detalles parciales, permite consultarlos sin mostrar un total. En ausencia de información útil oculta la fila. Un cero confirmado sustituye los datos anteriores. Las actualizaciones automáticas conservan su alcance habitual de cuentas abiertas.
 
 Los detalles de Codex no sustituyen su contador autoritativo cuando la lista es parcial. Claude suma `resets_left`, excluyendo grants pausados, futuros, agotados o caducados. `usable_now=false` no elimina un reset acumulado. El alcance se obtiene de `clears` y la etiqueta del proveedor: `type=full` por sí solo no implica que recupere todas las cuotas.
 
@@ -35,7 +39,7 @@ Las fechas absolutas se normalizan a UTC. La presentación convierte cada caduci
 
 ## Validación y demostración
 
-La suite completa contiene 118 pruebas, incluidas seis específicas de inventarios y cuatro de caducidad próxima, clasificación de errores, conservación de datos y avisos de una sola línea. La implementación de los inventarios compilada también se verificó mediante GET con tres perfiles reales de Codex y una sesión real de Claude, sin guardar datos ni cambiar sesiones. Los casos sin conexión y los rechazos HTTP se prueban con respuestas simuladas, sin desconectar la red del equipo.
+La batería cubre inventarios, caducidad, conservación por perfil, límites de consultas, cancelación y avisos. Incluye cuentas de Claude cerradas, una sesión caducada o revocada, una organización que no coincide y una actualización manual simultánea con otra automática. Estas comprobaciones usan cuentas ficticias, archivos temporales y respuestas simuladas. El resultado de la revisión se documenta por separado del historial de versiones.
 
 El ejecutable de pruebas permite generar imágenes con los controles WPF reales y cuentas ficticias:
 

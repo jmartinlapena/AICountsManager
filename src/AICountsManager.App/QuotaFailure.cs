@@ -13,7 +13,7 @@ internal static class QuotaFailure
     public const string Timeout = "Tiempo de espera agotado · No se ha podido actualizar";
     public const string Limited = "Límite de consultas · Inténtalo más tarde";
     public const string InvalidResponse = "Respuesta no válida · No se ha podido actualizar";
-    public const string Unknown = "No se ha podido actualizar";
+    public const string Unknown = UsagePresentation.UnknownQuotaError;
 
     public static string FromStatus(int? status) => status switch
     {
@@ -30,7 +30,7 @@ internal static class QuotaFailure
         HttpRequestException { HttpRequestError: HttpRequestError.InvalidResponse or HttpRequestError.HttpProtocolError } => InvalidResponse,
         HttpRequestException or HttpIOException or SocketException => Connection,
         OperationCanceledException or TimeoutException => Timeout,
-        JsonException => InvalidResponse,
+        JsonException or InvalidDataException => InvalidResponse,
         IOException { InnerException: { } inner } => FromException(inner),
         _ => Unknown,
     };

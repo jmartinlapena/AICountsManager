@@ -2,27 +2,6 @@ namespace AICountsManager;
 
 [Flags]
 internal enum AccountCapabilities { Query = 1, NamedAccounts = 2, Reauthenticate = 4 }
-internal enum AccountActivationStatus { Success, ClientRunning, ReauthenticationRequired, RestartFailed, Failed }
-internal sealed record AccountActivationResult(AccountActivationStatus Status, string Message,
-    string? PreviousAccount, string TargetAccount, bool ClientRestarted = false)
-{
-    internal static AccountActivationResult FromCodex(SwitchProfileResult result) => new(result.Status switch
-    {
-        SwitchProfileStatus.Success => AccountActivationStatus.Success,
-        SwitchProfileStatus.CodexStillRunning => AccountActivationStatus.ClientRunning,
-        SwitchProfileStatus.RequiresReauthentication => AccountActivationStatus.ReauthenticationRequired,
-        SwitchProfileStatus.RestartFailed => AccountActivationStatus.RestartFailed,
-        _ => AccountActivationStatus.Failed
-    }, result.Message, result.PreviousProfile, result.TargetProfile, result.CodexWasRestarted);
-    internal SwitchProfileResult ToCodex() => new(Status switch
-    {
-        AccountActivationStatus.Success => SwitchProfileStatus.Success,
-        AccountActivationStatus.ClientRunning => SwitchProfileStatus.CodexStillRunning,
-        AccountActivationStatus.ReauthenticationRequired => SwitchProfileStatus.RequiresReauthentication,
-        AccountActivationStatus.RestartFailed => SwitchProfileStatus.RestartFailed,
-        _ => SwitchProfileStatus.Failed
-    }, Message, PreviousAccount, TargetAccount, ClientRestarted);
-}
 
 internal interface IAccountProvider
 {

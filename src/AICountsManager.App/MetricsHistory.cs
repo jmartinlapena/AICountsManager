@@ -6,7 +6,7 @@ internal static class MetricsPeriods
 {
     public static DateOnly Monday(DateOnly day) => day.AddDays(-(((int)day.DayOfWeek + 6) % 7));
     public static DateOnly Month(DateOnly day) => new(day.Year, day.Month, 1);
-    public static DateOnly Cutoff(DateOnly today) => today.AddDays(1 - TokenHistory.RetentionDays);
+    public static DateOnly Cutoff(DateOnly today) => today.AddDays(1 - TokenHistorySnapshot.RetentionDays);
     public static IEnumerable<DateOnly> Days(DateOnly start, DateOnly end)
     {
         for (var day = start; day <= end; day = day.AddDays(1)) yield return day;
@@ -63,7 +63,7 @@ internal sealed class MetricsHistory
                     days[date] = row;
             DateOnly? checkedDate = DateTimeOffset.TryParse(entry.Value.UpdatedAt, out var stamp)
                 ? DateOnly.FromDateTime(stamp.LocalDateTime)
-                : entry.Value.UpdatedAt is not null ? today : null;
+                : null;
             return new Source(entry.Key, entry.Value, days, checkedDate);
         }).ToArray();
     }

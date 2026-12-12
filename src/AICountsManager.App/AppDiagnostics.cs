@@ -25,13 +25,21 @@ internal sealed class AppDiagnostics(string logsDirectory)
                 if (entry.Length > 16000) break;
             }
             if (entry.Length > 16000) entry.Length = 16000;
-            var text = entry.AppendLine().ToString();
+            AppendBounded(FilePath, entry.AppendLine().ToString());
+        }
+        catch { /* Diagnostics must never replace the original failure. */ }
+    }
+
+    internal static void AppendBounded(string path, string text)
+    {
+        try
+        {
             lock (Sync)
             {
-                Directory.CreateDirectory(logsDirectory);
-                if (File.Exists(FilePath) && new FileInfo(FilePath).Length + Encoding.UTF8.GetByteCount(text) > MaxBytes)
-                    File.Move(FilePath, FilePath + ".previous", overwrite: true);
-                File.AppendAllText(FilePath, text);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                if (File.Exists(path) && new FileInfo(path).Length + Encoding.UTF8.GetByteCount(text) > MaxBytes)
+                    File.Move(path, path + ".previous", overwrite: true);
+                File.AppendAllText(path, text);
             }
         }
         catch { /* Diagnostics must never replace the original failure. */ }

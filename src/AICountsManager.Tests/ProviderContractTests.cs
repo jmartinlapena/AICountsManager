@@ -30,17 +30,18 @@ internal static partial class Program
                 external.Update(SampleAntigravity() with { Status = profile.Status, Quotas = [quota] }); window.UpdateLayout();
                 var index = minutes == 300 ? 0 : 1; var elements = QuotaElements(external).ToArray();
                 var texts = elements.OfType<C.TextBlock>().Select(t => t.Text).ToArray();
-                Check(texts.Contains(UiField<C.TextBlock[]>(codex,"_percent")[index].Text), "Provider percentage differs from Codex.");
-                Check(texts.Contains(UiField<C.TextBlock[]>(codex,"_reset")[index].Text), "Provider reset counter differs from Codex.");
+                var meter = codex.Meters[index];
+                Check(texts.Contains(meter.Percent.Text), "Provider percentage differs from Codex.");
+                Check(texts.Contains(meter.Reset.Text), "Provider reset counter differs from Codex.");
                 var forecast = elements.OfType<C.TextBlock>().SingleOrDefault(e => Equals(e.Tag,"weekly-forecast"))?.Text ?? "";
-                Check(forecast == UiField<C.TextBlock[]>(codex,"_forecast")[index].Text, "Provider forecast differs from Codex.");
+                Check(forecast == meter.Forecast.Text, "Provider forecast differs from Codex.");
                 var marker = elements.OfType<C.Border>().SingleOrDefault(e => Equals(e.Tag,"weekly-pace-marker"));
-                var codexMarker = UiField<C.Border[]>(codex,"_markers")[index];
+                var codexMarker = meter.Marker;
                 Check((marker is not null) == (codexMarker.Visibility == W.Visibility.Visible), "Provider marker visibility differs from Codex.");
                 if (marker is not null)
                 {
                     var relativeExternal = marker.Margin.Left / (((C.Grid)marker.Parent).ActualWidth - 2);
-                    var relativeCodex = codexMarker.Margin.Left / (UiField<C.Border[]>(codex,"_tracks")[index].ActualWidth - 2);
+                    var relativeCodex = codexMarker.Margin.Left / (meter.Track.ActualWidth - 2);
                     Check(Math.Abs(relativeExternal-relativeCodex)<.0001, "Provider marker position differs from Codex.");
                 }
                 Check(!elements.OfType<C.Button>().Any(), "External quota card gained account actions.");
@@ -75,7 +76,7 @@ internal static partial class Program
         Check(form.Visual.Title == "AICountsManager" && ((C.TextBlock)form.Visual.FindName("TitleLabel")).Text == "AICountsManager", "The window or header has an outdated product name.");
         var toggles = UiField<Dictionary<string,C.CheckBox>>(form,"_providerToggles");
         Check(toggles.Count == 3 && toggles.ContainsKey(ProviderIds.Codex) && toggles.ContainsKey("future-client"), "Registered adapter missing from generic settings.");
-        var providerPanel = (C.StackPanel)form.Visual.FindName("ProviderToggles");
+        var providerPanel = (C.Panel)form.Visual.FindName("ProviderToggles");
         var externalNames = providerPanel.Children.OfType<C.CheckBox>().Where(toggle => toggle.IsChecked == true && toggle != toggles[ProviderIds.Codex])
             .Select(toggle => toggle.Content.ToString()).ToArray();
         var state = service.BuildDashboardState();

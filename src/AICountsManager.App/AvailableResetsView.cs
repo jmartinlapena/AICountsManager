@@ -17,6 +17,7 @@ internal sealed class AvailableResetsView : C.StackPanel
     private readonly C.StackPanel _details = new() { Margin = new(4, 1, 0, 3), Visibility = W.Visibility.Collapsed };
     private ResetInventory? _inventory;
     private UiTheme _theme = new(true, false, false);
+    private DateTimeOffset? _displayedAt;
     private bool _expanded;
     internal bool Expanded => _expanded;
 
@@ -35,14 +36,21 @@ internal sealed class AvailableResetsView : C.StackPanel
         W.Automation.AutomationProperties.SetHelpText(_toggle, expanded ? "Ocultar resets disponibles" : "Mostrar resets disponibles");
         RenderDetails();
     }
-    public void Update(ResetInventory? inventory, UiTheme theme, DateTimeOffset? at = null)
+    public void Update(ResetInventory? inventory, UiTheme theme, DateTimeOffset? at = null, string? provider = null)
     {
-        _inventory = inventory; _theme = theme;
+        _inventory = inventory; _theme = theme; _displayedAt = at;
         var now = at ?? DateTimeOffset.UtcNow;
         var count = inventory?.CountAt(now);
-        Visibility = inventory is null || inventory.Status == "unsupported" || count == 0 ? W.Visibility.Collapsed : W.Visibility.Visible;
-        _label.Text = count is null ? "Resets pendientes de consultar" : $"{count} reset{(count == 1 ? " disponible" : "s disponibles")}";
-        if (count is not null && inventory is not null && (inventory.Status == "stale" || now - inventory.CheckedAtUtc > TimeSpan.FromMinutes(15))) _label.Text += " · última lectura";
+        // Claude can return usable quotas without the optional reset block. An unavailable
+        // inventory is neither a zero balance nor a query waiting to be made.
+        var partial = count is null && inventory?.ActiveItems(now).Count > 0;
+        var hidden = inventory is null || inventory.Status == "unsupported" || count == 0
+            || (provider == ProviderIds.Claude && count is null && !partial);
+        Visibility = hidden ? W.Visibility.Collapsed : W.Visibility.Visible;
+        _label.Text = hidden ? "" : partial ? "Resets · detalle parcial" : count is null
+            ? "Resets pendientes de consultar" : $"{count} reset{(count == 1 ? " disponible" : "s disponibles")}";
+        if (!hidden && (count is not null || partial) && inventory is not null
+            && (inventory.Status == "stale" || now - inventory.CheckedAtUtc > TimeSpan.FromMinutes(15))) _label.Text += " · última lectura";
         _label.Foreground = _arrow.Foreground = UiTheme.Brush(theme.Muted);
         var accessibleLabel = _label.Text;
         var expiry = count > 0 ? inventory?.ActiveItems(now).FirstOrDefault(i => i.ExpiresAtUtc is not null)?.ExpiresAtUtc : null;
@@ -67,7 +75,7 @@ internal sealed class AvailableResetsView : C.StackPanel
     {
         _details.Children.Clear();
         if (!_expanded || Visibility != W.Visibility.Visible || _inventory is null) return;
-        var items = _inventory.ActiveItems(DateTimeOffset.UtcNow);
+        var items = _inventory.ActiveItems(_displayedAt ?? DateTimeOffset.UtcNow);
         foreach (var item in items)
         {
             var row = new C.Grid { Margin = new(0, 1, 0, 2) };
@@ -81,7 +89,7 @@ internal sealed class AvailableResetsView : C.StackPanel
             expiry.VerticalAlignment = W.VerticalAlignment.Top;
             C.Grid.SetColumn(expiry, 1); row.Children.Add(expiry); _details.Children.Add(row);
         }
-        if (!_inventory.DetailsComplete) _details.Children.Add(Text("Detalle pendiente de actualizar", 9.5, _theme.Muted));
+        if (!_inventory.DetailsComplete) _details.Children.Add(Text("El proveedor no ha informado de todos los detalles.", 9.5, _theme.Muted));
         if (_inventory.Status == "stale") _details.Children.Add(Text("Última consulta: " + TimeZoneInfo.ConvertTime(_inventory.CheckedAtUtc, TimeZoneInfo.Local)
             .ToString("g", CultureInfo.CurrentCulture), 9.5, _theme.Muted));
     }

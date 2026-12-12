@@ -1,126 +1,279 @@
 using W = System.Windows;
 using C = System.Windows.Controls;
 using M = System.Windows.Media;
-using S = System.Windows.Shapes;
+using Automation = System.Windows.Automation.AutomationProperties;
 
 namespace AICountsManager;
 
-internal sealed class CurrentProviderCard : C.Border, IDisposable
+internal abstract class AccountCard : C.Border, IDisposable
 {
-    private UiTheme _theme;
-    private ProviderUsage? _account;
-    private readonly C.ContextMenu _menu = new();
-    private readonly List<C.Button> _actions = [];
-    private readonly AvailableResetsView _resets = new();
-    public event Func<string, Task>? ActivateRequested, RenameRequested, DeleteRequested;
+    protected UiTheme Theme { get; private set; }
+    protected DateTimeOffset DisplayedAt { get; set; }
+    protected readonly AvailableResetsView _resets = new();
+    protected readonly C.ContextMenu _menu = new();
+    protected readonly C.TextBlock _plan = Text(10, true), _name = Text(13.5, true), _notice = Text(10.5);
+    protected readonly C.Border _planBadge = new() { Padding = new(6, 2, 6, 2), Margin = new(6, 0, 0, 0), CornerRadius = new(5), VerticalAlignment = W.VerticalAlignment.Center };
+    protected readonly C.StackPanel Body = new();
+
+    private readonly C.TextBlock _email = Text(11), _state = Text(10.5, true), _updated = Text(10);
+    private readonly C.ContentControl _logo = new() { VerticalAlignment = W.VerticalAlignment.Center };
+    private readonly C.StackPanel _stack = new();
+    private readonly C.StackPanel _status = new() { VerticalAlignment = W.VerticalAlignment.Center };
+    private readonly C.Grid _header = new();
+    private readonly C.Button _activate = new() { Content = "Activar", FontSize = 11, FontWeight = W.FontWeights.SemiBold, MinHeight = 26, Padding = new(10, 3, 10, 3) };
+    private readonly C.Button _more = new() { Content = "\uE712", FontFamily = new M.FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 14, Width = 25, MinHeight = 28, Padding = new(0), Margin = new(4, 0, -4, 0) };
+    private readonly C.MenuItem _delete = new() { Header = "Eliminar perfil" };
+    private string? _id;
+    private string? _provider;
+    private bool _busy;
+
+    public bool IsDisposed { get; private set; }
     public bool MenuOpen => _menu.IsOpen;
-    public void SetBusy(bool busy) { foreach (var action in _actions) action.IsEnabled = !busy; if (busy) _menu.IsOpen = false; }
-    public void Dispose() { _menu.IsOpen = false; _menu.Items.Clear(); _menu.PlacementTarget = null; ActivateRequested = RenameRequested = DeleteRequested = null; Child = null; }
-    public CurrentProviderCard(UiTheme theme) { _theme = theme; CornerRadius = new(11); Padding = new(12, 10, 12, 11); Margin = new(0, 0, 0, 8); BorderThickness = new(1); BorderBrush = M.Brushes.Transparent; }
-    public void SetTheme(UiTheme theme) { _theme = theme; if (_account is not null) Update(_account); }
-    public void Update(ProviderUsage account)
+    public event Func<string, Task>? ActivateRequested, RenameRequested, DeleteRequested;
+
+    protected AccountCard(UiTheme theme)
     {
-        _menu.IsOpen = false; _menu.Items.Clear(); _actions.Clear();
-        _account = account; W.Automation.AutomationProperties.SetName(this, "Cuenta " + ProviderIds.Name(account.Provider) + " · " + account.Name);
-        var providerColor = ProviderIcons.Color(account.Provider, _theme);
-        Background = UiTheme.Brush(_theme.Dark ? M.Colors.White : M.Colors.Black, account.IsActive ? (byte)17 : (byte)10);
-        BorderBrush = UiTheme.Brush(account.IsActive ? providerColor : _theme.Text, account.IsActive ? (byte)45 : (byte)0);
-        var stack = new C.StackPanel(); Child = stack;
-        var header = new C.DockPanel { Margin = new(0, 0, 0, 9) };
-        if (account.Provider == ProviderIds.Claude && account.ProfileId is { } id)
-        {
-            var actions = new C.StackPanel { Orientation = C.Orientation.Horizontal, VerticalAlignment = W.VerticalAlignment.Top };
-            if (!account.IsActive)
-            {
-                var activate = new C.Button { Content = "Activar", FontSize = 10, Padding = new W.Thickness(8, 3, 8, 3), MinHeight = 24 };
-                activate.Click += async (_, _) => { if (ActivateRequested is { } action) await action(id); }; actions.Children.Add(activate); _actions.Add(activate);
-            }
-            else
-            {
-                var status = new C.StackPanel { Margin = new W.Thickness(0, 0, 6, 0), VerticalAlignment = W.VerticalAlignment.Center };
-                status.Children.Add(new C.TextBlock { Text = "● Activa", FontSize = 10, FontWeight = W.FontWeights.SemiBold, HorizontalAlignment = W.HorizontalAlignment.Right, Foreground = UiTheme.Brush(providerColor) });
-                status.Children.Add(new C.TextBlock { Text = AICountsManagerService.FormatRelative(account.CheckedAt), FontSize = 9.5, HorizontalAlignment = W.HorizontalAlignment.Right, Foreground = UiTheme.Brush(_theme.Muted) });
-                actions.Children.Add(status);
-            }
-            var more = new C.Button { Content = "\uE712", FontFamily = new M.FontFamily("Segoe Fluent Icons"), Width = 24, Padding = new W.Thickness(0), MinHeight = 24 };
-            W.Automation.AutomationProperties.SetName(more, "Opciones de la cuenta");
-            _actions.Add(more);
-            AccountMenuStyle.Apply(_menu);
-            _theme.Apply(_menu.Resources, false);
-            _menu.Background = UiTheme.Brush(_theme.Base); _menu.Foreground = UiTheme.Brush(_theme.Text);
-            var rename = new C.MenuItem { Header = "Renombrar" }; rename.Click += async (_, _) => { if (RenameRequested is { } action) await action(id); };
-            var delete = new C.MenuItem { Header = "Eliminar perfil", IsEnabled = !account.IsActive }; delete.Click += async (_, _) => { if (DeleteRequested is { } action) await action(id); };
-            _menu.Items.Add(rename); _menu.Items.Add(delete);
-            more.Click += (_, _) => { _menu.PlacementTarget = more; _menu.IsOpen = true; }; actions.Children.Add(more);
-            C.DockPanel.SetDock(actions, C.Dock.Right); header.Children.Add(actions);
-        }
-        header.Children.Add(ProviderIcons.Create(account.Provider, _theme));
-        var identity = new C.StackPanel();
+        Theme = theme;
+        CornerRadius = new(13);
+        Padding = new(13, 9, 13, 9);
+        Margin = new(0, 0, 0, 7);
+        BorderThickness = new(1);
+        Child = _stack;
+        _header.ColumnDefinitions.Add(new());
+        _header.ColumnDefinitions.Add(new() { Width = W.GridLength.Auto });
+        _header.ColumnDefinitions.Add(new() { Width = W.GridLength.Auto });
+        var identity = new C.DockPanel { Margin = new(0, 0, 7, 0) };
+        identity.Children.Add(_logo);
+        var lines = new C.StackPanel();
         var title = new C.Grid { HorizontalAlignment = W.HorizontalAlignment.Left };
-        title.ColumnDefinitions.Add(new C.ColumnDefinition());
-        title.ColumnDefinitions.Add(new C.ColumnDefinition { Width = W.GridLength.Auto });
-        title.Children.Add(new C.TextBlock { Text = account.Name, FontSize = 13, FontWeight = W.FontWeights.SemiBold,
-            VerticalAlignment = W.VerticalAlignment.Center, TextTrimming = W.TextTrimming.CharacterEllipsis });
-        if (account.Plan is { Length: > 0 } plan)
+        title.ColumnDefinitions.Add(new());
+        title.ColumnDefinitions.Add(new() { Width = W.GridLength.Auto });
+        title.Children.Add(_name);
+        _planBadge.Child = _plan;
+        C.Grid.SetColumn(_planBadge, 1);
+        title.Children.Add(_planBadge);
+        lines.Children.Add(title);
+        _email.Margin = new(0, 1, 0, 0);
+        lines.Children.Add(_email);
+        identity.Children.Add(lines);
+        _header.Children.Add(identity);
+        _state.HorizontalAlignment = _updated.HorizontalAlignment = W.HorizontalAlignment.Right;
+        _status.Children.Add(_state);
+        _status.Children.Add(_updated);
+        C.Grid.SetColumn(_status, 1);
+        _header.Children.Add(_status);
+        C.Grid.SetColumn(_more, 2);
+        _stack.Children.Add(_header);
+        Body.Margin = new(0, 7, 0, 0);
+        _stack.Children.Add(Body);
+        _notice.Margin = new(0, 7, 0, 0);
+        _stack.Children.Add(_notice);
+
+        var rename = new C.MenuItem { Header = "Renombrar" };
+        AccountMenuStyle.Apply(_menu);
+        _menu.Items.Add(rename);
+        _menu.Items.Add(_delete);
+        _more.Click += (_, _) => { _menu.PlacementTarget = _more; _menu.IsOpen = true; };
+        _activate.Click += async (_, _) => await Run(ActivateRequested);
+        rename.Click += async (_, _) => await Run(RenameRequested);
+        _delete.Click += async (_, _) => await Run(DeleteRequested);
+        ApplyMenuTheme();
+    }
+
+    private Task Run(Func<string, Task>? action) =>
+        !_busy && !IsDisposed && _id is { } id && action is not null ? action(id) : Task.CompletedTask;
+
+    protected static C.TextBlock Text(double size, bool bold = false) => new()
+    {
+        FontSize = size, FontWeight = bold ? W.FontWeights.SemiBold : W.FontWeights.Normal,
+        TextTrimming = W.TextTrimming.CharacterEllipsis, VerticalAlignment = W.VerticalAlignment.Center
+    };
+
+    protected void Identity(string provider, string? id, string name, string? email, string? plan, bool active,
+        string updated, string? notice, ResetInventory? inventory, bool current = false)
+    {
+        if (_provider != provider) _logo.Content = ProviderIcons.Create(provider, Theme, 26);
+        if (_id != id || _provider != provider) _menu.IsOpen = false;
+        _id = id;
+        _provider = provider;
+        var color = ProviderIcons.Color(provider, Theme);
+        var managed = id is not null;
+        var title = provider == ProviderIds.Codex ? name : ProviderIds.Name(provider) + " · " + name;
+        Automation.SetName(this, "Cuenta " + title);
+        Automation.SetName(_activate, "Activar " + name);
+        Automation.SetName(_more, "Opciones de " + name);
+        Background = Theme.CardBrush;
+        BorderBrush = UiTheme.Brush(Theme.HighContrast ? Theme.Text : active ? color : Theme.Text,
+            Theme.HighContrast ? (byte)255 : active ? (byte)94 : (byte)18);
+        _name.Text = name;
+        _name.Foreground = UiTheme.Brush(Theme.Text);
+        _plan.Text = plan ?? "";
+        _plan.MaxWidth = 100;
+        _plan.Foreground = UiTheme.Brush(Theme.HighContrast ? Theme.Text : color);
+        _planBadge.Visibility = _plan.Text.Length == 0 ? W.Visibility.Collapsed : W.Visibility.Visible;
+        _planBadge.Background = UiTheme.Brush(color, Theme.HighContrast ? (byte)0 : (byte)24);
+        _email.Text = !string.IsNullOrWhiteSpace(email) ? email : managed ? "Perfil local" : "Solo consulta";
+        _email.Foreground = _updated.Foreground = UiTheme.Brush(Theme.Muted);
+        _state.Text = active ? "●  Activa" : current ? "Sesión actual" : "";
+        _state.Foreground = UiTheme.Brush(active ? Theme.Positive : Theme.Muted);
+        _state.Visibility = active || current ? W.Visibility.Visible : W.Visibility.Collapsed;
+        _updated.Text = updated;
+        _updated.Visibility = active || !managed ? W.Visibility.Visible : W.Visibility.Collapsed;
+        _activate.Foreground = UiTheme.Brush(Theme.HighContrast ? Theme.Text : Theme.Accent);
+        _activate.Background = UiTheme.Brush(Theme.Accent, Theme.HighContrast ? (byte)0 : (byte)25);
+        if (managed && !active)
         {
-            var badge = new C.Border { CornerRadius = new(4), Padding = new(5, 2, 5, 2), Margin = new(6, 0, 0, 0),
-                VerticalAlignment = W.VerticalAlignment.Center, Background = UiTheme.Brush(providerColor, _theme.HighContrast ? (byte)0 : (byte)20),
-                Child = new C.TextBlock { Text = plan.Replace("Google AI ", ""), FontSize = 9.5, FontWeight = W.FontWeights.SemiBold,
-                    Foreground = UiTheme.Brush(providerColor), TextTrimming = W.TextTrimming.CharacterEllipsis, MaxWidth = 110 } };
-            C.Grid.SetColumn(badge, 1); title.Children.Add(badge);
+            if (_activate.Parent is null) _status.Children.Add(_activate);
         }
-        identity.Children.Add(title);
-        var fallback = account.Provider == ProviderIds.Claude && account.ProfileId is not null ? "Perfil local" : "Sesión actual · solo consulta";
-        identity.Children.Add(new C.TextBlock { Text = account.Email ?? fallback, FontSize = 10,
-            Margin = new(0, 2, 0, 0), Foreground = UiTheme.Brush(_theme.Muted), TextTrimming = W.TextTrimming.CharacterEllipsis });
-        header.Children.Add(identity); stack.Children.Add(header);
-        if (_resets.Parent is C.Panel previousParent) previousParent.Children.Remove(_resets);
-        _resets.Update(account.Resets, _theme);
-        if (account.Resets is not null) stack.Children.Add(_resets);
-        var groupIndex = 0;
-        foreach (var group in account.Quotas.GroupBy(q => q.Group))
+        else if (_activate.Parent is not null) _status.Children.Remove(_activate);
+        if (managed && _more.Parent is null) _header.Children.Add(_more);
+        if (!managed && _more.Parent is not null) _header.Children.Remove(_more);
+        _delete.IsEnabled = !active;
+        _notice.Foreground = UiTheme.Brush(Theme.Warning);
+        _notice.Text = notice ?? "";
+        _notice.Visibility = string.IsNullOrWhiteSpace(notice) ? W.Visibility.Collapsed : W.Visibility.Visible;
+        if (inventory is not null && _resets.Parent is null)
         {
-            var color = ProviderIcons.Color(account.Provider, _theme, groupIndex++);
-            stack.Children.Add(new C.TextBlock { Text = group.Key, FontSize = 10, Foreground = UiTheme.Brush(_theme.Muted),
-                TextTrimming = W.TextTrimming.CharacterEllipsis, Margin = new(0, groupIndex == 1 ? 0 : 10, 0, 4) });
-            var quotaIndex = 0;
-            foreach (var q in group)
+            _resets.Margin = new(0, 5, 0, -3);
+            _stack.Children.Insert(1, _resets);
+        }
+        _resets.Update(inventory, Theme, DisplayedAt, provider);
+        if (inventory is null && _resets.Parent is not null) _stack.Children.Remove(_resets);
+    }
+
+    public void SetBusy(bool busy)
+    {
+        _busy = busy;
+        _activate.IsEnabled = _more.IsEnabled = !busy;
+        if (busy) _menu.IsOpen = false;
+    }
+
+    private void ApplyMenuTheme()
+    {
+        Theme.Apply(_menu.Resources, false);
+        _menu.Background = UiTheme.Brush(Theme.Surface);
+        _menu.Foreground = UiTheme.Brush(Theme.Text);
+    }
+
+    public void SetTheme(UiTheme theme)
+    {
+        if (theme == Theme) return;
+        Theme = theme;
+        _provider = null;
+        ApplyMenuTheme();
+        Redraw();
+    }
+
+    protected abstract void Redraw();
+    public void Dispose()
+    {
+        if (IsDisposed) return;
+        IsDisposed = true;
+        _menu.IsOpen = false;
+        _menu.Items.Clear();
+        _menu.PlacementTarget = null;
+        ActivateRequested = RenameRequested = DeleteRequested = null;
+        Child = null;
+    }
+}
+
+internal sealed class AccountRow : AccountCard
+{
+    private ProfileState? _profile;
+    internal QuotaMeter[] Meters { get; } = [new(), new()];
+
+    public AccountRow(UiTheme theme) : base(theme)
+    {
+        foreach (var meter in Meters) Body.Children.Add(meter);
+    }
+
+    public void Update(ProfileState profile, bool busy, DateTimeOffset? at = null)
+    {
+        DisplayedAt = at ?? DateTimeOffset.UtcNow;
+        _profile = profile;
+        SetBusy(busy);
+        Redraw();
+    }
+
+    protected override void Redraw()
+    {
+        if (_profile is not { } p) return;
+        var notice = p.Status switch
+        {
+            "error" => p.Error ?? UsagePresentation.UnknownQuotaError,
+            "stale" => "Última lectura · " + p.UpdatedLabel,
+            _ => null
+        };
+        Identity(ProviderIds.Codex, p.Name, p.Name, p.Email, AccountPlan.Label(p.PlanType), p.IsActive, p.UpdatedLabel, notice, p.Resets);
+        Meters[0].Visibility = p.SessionLimitNotApplicable ? W.Visibility.Collapsed : W.Visibility.Visible;
+        Meters[1].Margin = new(0, p.SessionLimitNotApplicable ? 0 : 6, 0, 0);
+        Meters[0].Update("Sesión · 5 h", p.SessionWindow, p.SessionRemainingPercent, p.Status == "ok",
+            p.CheckedAt, Theme, ProviderIcons.Color(ProviderIds.Codex, Theme), DisplayedAt, p.SessionResetLabel);
+        Meters[1].Update("Semanal", p.WeeklyWindow, p.WeeklyRemainingPercent, p.Status == "ok",
+            p.CheckedAt, Theme, ProviderIcons.Color(ProviderIds.Codex, Theme, 1), DisplayedAt, p.WeeklyResetLabel);
+    }
+}
+
+internal sealed class CurrentProviderCard(UiTheme theme) : AccountCard(theme)
+{
+    private ProviderUsage? _account;
+    private readonly List<(C.TextBlock Heading, QuotaMeter Meter)> _rows = [];
+
+    public void Update(ProviderUsage account, DateTimeOffset? at = null)
+    {
+        DisplayedAt = at ?? DateTimeOffset.UtcNow;
+        _account = account;
+        Redraw();
+    }
+
+    protected override void Redraw()
+    {
+        if (_account is not { } a) return;
+        var managed = a.Provider == ProviderIds.Claude ? a.ProfileId : null;
+        var fresh = a.IsFreshAt(DisplayedAt);
+        var notice = a.Error;
+        if (!fresh && notice is null)
+            notice = managed is not null && !a.IsActive && DateTimeOffset.TryParse(a.CheckedAt, out var checkedAt)
+                && checkedAt <= DisplayedAt.AddMinutes(1)
+                ? "Última consulta · " + TimeZoneInfo.ConvertTime(checkedAt, TimeZoneInfo.Local).ToString("g")
+                : "Última lectura · pendiente de actualizar";
+        Identity(a.Provider, managed, a.Name, a.Email, a.Plan?.Replace("Google AI ", ""), a.IsActive,
+            UsagePresentation.FormatRelative(a.CheckedAt, DisplayedAt), notice, a.Resets,
+            current: a.IsCurrentSession);
+        var groups = a.Quotas.GroupBy(q => q.Group).ToArray();
+        var index = 0;
+        var variant = 0;
+        foreach (var group in groups)
+        {
+            var showGroup = groups.Length > 1 || !string.Equals(group.Key, ProviderIds.Name(a.Provider), StringComparison.OrdinalIgnoreCase);
+            var first = true;
+            var color = ProviderIcons.Color(a.Provider, Theme, variant++);
+            foreach (var quota in group)
             {
-                var used = q.CurrentUsed;
-                var display = QuotaDisplay.Create(q.Window, used is double consumed ? 100 - consumed : null, account.Fresh, DateTimeOffset.UtcNow, account.CheckedAt);
-                var statusColor = _theme.QuotaColor(display.Severity, color);
-                var line = new C.DockPanel { Margin = new(0, quotaIndex++ == 0 ? 0 : 10, 0, 6) };
-                if (display.Pace is not null)
+                if (index == _rows.Count)
                 {
-                    var forecast = new C.TextBlock { Text = display.ForecastText, Tag = "weekly-forecast", FontSize = 9.5, TextTrimming = W.TextTrimming.CharacterEllipsis,
-                        HorizontalAlignment = W.HorizontalAlignment.Right,
-                        Foreground = UiTheme.Brush(display.AtRisk ? _theme.Warning : _theme.Muted) };
-                    C.DockPanel.SetDock(forecast, C.Dock.Right); line.Children.Add(forecast);
+                    var pair = (Heading: Text(11, true), Meter: new QuotaMeter());
+                    _rows.Add(pair);
+                    Body.Children.Add(pair.Heading);
+                    Body.Children.Add(pair.Meter);
                 }
-                var heading = new C.StackPanel { Orientation = C.Orientation.Horizontal };
-                heading.Children.Add(new C.TextBlock { Text = q.Label, FontSize = 11, FontWeight = W.FontWeights.SemiBold, TextTrimming = W.TextTrimming.CharacterEllipsis });
-                var badge = new QuotaResetBadge(); badge.Update(display.ResetNotice, _theme, color); heading.Children.Add(badge);
-                line.Children.Add(heading); stack.Children.Add(line);
-                var grid = new C.Grid { Height = 4 }; grid.Children.Add(new C.Border { Background = UiTheme.Brush(_theme.Text, _theme.Dark ? (byte)26 : (byte)22), CornerRadius = new(2) });
-                var fill = new C.Border { Background = UiTheme.Brush(statusColor), CornerRadius = new(2), HorizontalAlignment = W.HorizontalAlignment.Left };
-                grid.SizeChanged += (_, _) => fill.Width = display.FillWidth(grid.ActualWidth); grid.Children.Add(fill);
-                if (display.Reference is not null)
-                {
-                    var marker = new C.Border { Tag = "weekly-pace-marker", Width = 2, Height = 8, VerticalAlignment = W.VerticalAlignment.Center,
-                        Background = UiTheme.Brush(_theme.Text, 170), HorizontalAlignment = W.HorizontalAlignment.Left };
-                    grid.SizeChanged += (_, _) => marker.Margin = new W.Thickness(display.MarkerOffset(grid.ActualWidth), -2, 0, -2); grid.Children.Add(marker);
-                }
-                stack.Children.Add(grid);
-                var footer = new C.DockPanel { Margin = new(0, 5, 0, 0) };
-                var reset = new C.TextBlock { Text = display.ResetText ?? "Sin fecha", FontSize = 9.5, TextTrimming = W.TextTrimming.CharacterEllipsis,
-                    HorizontalAlignment = W.HorizontalAlignment.Right, Foreground = UiTheme.Brush(_theme.Muted) };
-                C.DockPanel.SetDock(reset, C.Dock.Right); footer.Children.Add(reset);
-                footer.Children.Add(new C.TextBlock { Text = display.RemainingText + (used.HasValue ? " restante" : ""),
-                    FontSize = 10, TextTrimming = W.TextTrimming.CharacterEllipsis, Foreground = UiTheme.Brush(statusColor) });
-                stack.Children.Add(footer);
+                var (heading, meter) = _rows[index];
+                var headingVisible = first && showGroup && !string.IsNullOrWhiteSpace(group.Key);
+                heading.Visibility = headingVisible ? W.Visibility.Visible : W.Visibility.Collapsed;
+                heading.Text = group.Key;
+                heading.Foreground = UiTheme.Brush(Theme.Muted);
+                heading.Margin = new(0, index == 0 ? 0 : 10, 0, 3);
+                meter.Margin = new(0, index == 0 || headingVisible ? 0 : 6, 0, 0);
+                meter.Update(quota.Label, quota.Window, 100 - quota.UsedAt(DisplayedAt), fresh, a.CheckedAt, Theme, color, DisplayedAt);
+                first = false;
+                index++;
             }
         }
-        if (!account.Fresh || account.Error is not null)
-            stack.Children.Add(new C.TextBlock { Text = account.Error ?? "Última lectura · pendiente de actualizar", FontSize = 10, TextTrimming = W.TextTrimming.CharacterEllipsis, Foreground = UiTheme.Brush(_theme.Warning), Margin = new(0, 7, 0, 0) });
+        if (_rows.Count > index)
+        {
+            Body.Children.RemoveRange(index * 2, (_rows.Count - index) * 2);
+            _rows.RemoveRange(index, _rows.Count - index);
+        }
+        Body.Visibility = index == 0 ? W.Visibility.Collapsed : W.Visibility.Visible;
     }
 }

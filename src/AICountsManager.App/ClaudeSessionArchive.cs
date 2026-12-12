@@ -109,13 +109,19 @@ internal sealed class ClaudeSessionArchive
 
     internal ClientSession? Session(ClaudeCredentialBundle bundle, string account, string organization)
     {
-        if (bundle.DesktopAuth is not null && bundle.DesktopKey == KeyFingerprint())
-        {
-            var session = ClaudeDesktopSessionSource.ReadSnapshot(bundle.DesktopAuth, ReadFile(Path.Combine(_desktop, "Local State"), 1024 * 1024) ?? []);
-            if (session is not null && session.AccountId == account && session.OrganizationId == organization) return session;
-        }
+        // Match the live client's preference. A saved session always needs both profile IDs
+        // verified by ClaudeQuotaProvider, including when its source is Code.
         var cli = bundle.CodeAuth is null ? null : ClaudeSessionSource.ParseCredential(bundle.CodeAuth);
-        return cli is null ? null : cli with { AccountId = account, OrganizationId = organization };
+        if (cli is not null) cli = cli with { AccountId = account, OrganizationId = organization };
+        if (ClaudeSessionSource.IsCurrent(cli)) return cli;
+        return DesktopSession(bundle, account, organization) ?? cli;
+    }
+
+    internal ClientSession? DesktopSession(ClaudeCredentialBundle bundle, string account, string organization)
+    {
+        if (bundle.DesktopAuth is null || bundle.DesktopKey != KeyFingerprint()) return null;
+        var session = ClaudeDesktopSessionSource.ReadSnapshot(bundle.DesktopAuth, ReadFile(Path.Combine(_desktop, "Local State"), 1024 * 1024) ?? []);
+        return session is not null && session.AccountId == account && session.OrganizationId == organization ? session : null;
     }
 
     internal void Validate(ClaudeCredentialBundle bundle)

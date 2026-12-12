@@ -115,7 +115,7 @@ internal static partial class Program
             var badgeStart = badge.TransformToAncestor(row).Transform(new W.Point(0, 0)).X;
             Check(nameEnd <= badgeStart, "Account name overlaps plan badge.");
             row.Update(profile with { SessionLimitNotApplicable = true, SessionWindow = new(null, null, null) }, false); Layout();
-            var sections = Field<C.StackPanel[]>(row, "_quotaSections");
+            var sections = row.Meters;
             Check(sections[0].Visibility == W.Visibility.Collapsed && sections[1].Margin.Top == 0
                 && fullHeight - row.ActualHeight > 40, $"Hiding session did not compact the card: full={fullHeight}, compact={row.ActualHeight}, visibility={sections[0].Visibility}, top={sections[1].Margin.Top}.");
             row.Update(profile with { PlanType = "plus" }, false); Layout();

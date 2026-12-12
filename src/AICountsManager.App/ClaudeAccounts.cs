@@ -32,10 +32,12 @@ internal sealed class ClaudeAccounts : IDisposable
     private const int MaxAccounts = 100;
     private const string IndexUnavailable = "No se pudo leer el índice de Claude. Los perfiles guardados se conservan.";
     private readonly bool _indexUnavailable;
-    private DateTimeOffset _providerNext;
+    private long _providerNextTicks;
+    private bool RateLimited => DateTimeOffset.UtcNow.UtcTicks < Volatile.Read(ref _providerNextTicks);
     private volatile bool _enabled;
     private bool _disposed;
     public bool Enabled => _enabled;
+    internal string? ConfigurationWarning { get; }
     public string? PendingName => _state.Pending?.Name;
     internal ClaudeAccountState State => _state;
 
@@ -66,17 +68,20 @@ internal sealed class ClaudeAccounts : IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or ArgumentException or InvalidOperationException)
         { _indexUnavailable = true; _log(IndexUnavailable, ex); }
+        var preferences = ProviderPreferences.Read(_config, ProviderIds.Claude, false);
+        _enabled = preferences.Enabled;
+        ConfigurationWarning = preferences.Warning;
         try
         {
-            if (File.Exists(_config)) _enabled = JsonSerializer.Deserialize<Dictionary<string, bool>>(File.ReadAllBytes(_config))?.GetValueOrDefault(ProviderIds.Claude) == true;
             if (!_indexUnavailable && ClaudeSessionArchive.ReadFile(_cache, 1024 * 1024) is { } cached)
             {
                 using var cache = JsonDocument.Parse(cached);
                 _readings = cache.RootElement.EnumerateObject().Select(p => KeyValuePair.Create(p.Name, ProviderUsage.ReadCache(p.Value)))
-                .Where(p => p.Value is { Provider: ProviderIds.Claude }
+                // An error before the first successful query is not a previous quota reading.
+                .Where(p => p.Value is { Provider: ProviderIds.Claude, Status: "ok" or "stale", Quotas.Count: > 0 }
                     && (p.Key.StartsWith(CurrentCacheKey, StringComparison.Ordinal)
                         || _state.Accounts.Any(a => a.Id == p.Key && a.Identity == p.Value.Identity)))
-                .ToDictionary(p => p.Key, p => p.Value! with { Status = "stale", Error = "Última lectura · pendiente de actualizar", Resets = p.Value!.Resets?.Stale() });
+                .ToDictionary(p => p.Key, p => p.Value! with { Status = "stale", Error = null, Resets = p.Value!.Resets?.Stale() });
             }
             if (_enabled && _archive.LiveSource.Read() is { } session
                 && _readings.GetValueOrDefault(CurrentCacheKey + session.Fingerprint) is { } current) _current = current;
@@ -92,7 +97,9 @@ internal sealed class ClaudeAccounts : IDisposable
             if (!_enabled) return [];
             if (_indexUnavailable) return [ProviderUsage.Unavailable(ProviderIds.Claude, IndexUnavailable)];
             var state = _state; var readings = _readings;
-            var rows = state.Accounts.Select(a => (readings.GetValueOrDefault(a.Id) ?? ProviderUsage.Unavailable(ProviderIds.Claude, "Pendiente de consultar"))
+            var firstReading = RateLimited ? "Claude ha pausado las consultas. Inténtalo más tarde."
+                : "Usa Actualizar (F5) para consultar esta cuenta.";
+            var rows = state.Accounts.Select(a => (readings.GetValueOrDefault(a.Id) ?? ProviderUsage.Unavailable(ProviderIds.Claude, firstReading))
                 with { Name = a.Name, Email = a.Email, Plan = readings.GetValueOrDefault(a.Id)?.Plan ?? a.Plan, Identity = a.Identity, ProfileId = a.Id, IsActive = state.Pending is null && state.ActiveId == a.Id }).ToList();
             if (_current is { } current && !state.Accounts.Any(a => a.Identity == current.Identity) && current.Status is "ok" or "stale") rows.Add(current);
             if (rows.Count == 0 && state.Pending is null) rows.Add(_current ?? ProviderUsage.Unavailable(ProviderIds.Claude, "Inicia sesión en Claude Desktop o Claude Code y actualiza."));
@@ -144,7 +151,7 @@ internal sealed class ClaudeAccounts : IDisposable
     private string PreviousName(string? reserved = null)
     {
         var candidate = "Claude anterior";
-        for (var i = 2; _state.Accounts.Any(a => a.Name.Equals(candidate, StringComparison.OrdinalIgnoreCase)) || _state.Pending?.Name == candidate || reserved == candidate; i++) candidate = "Claude anterior " + i;
+        for (var i = 2; _state.Accounts.Any(a => a.Name.Equals(candidate, StringComparison.OrdinalIgnoreCase)) || string.Equals(_state.Pending?.Name, candidate, StringComparison.OrdinalIgnoreCase) || string.Equals(reserved, candidate, StringComparison.OrdinalIgnoreCase); i++) candidate = "Claude anterior " + i;
         return candidate;
     }
     private void RequireIndex()
@@ -242,7 +249,9 @@ internal sealed class ClaudeAccounts : IDisposable
         try
         {
             RequireIndex();
-            if (_state.Accounts.Any(a => a.Id != id && a.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) throw new InvalidOperationException("Ese nombre ya existe.");
+            if (string.Equals(name, _state.Pending?.Name, StringComparison.OrdinalIgnoreCase)
+                || _state.Accounts.Any(a => a.Id != id && a.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("Ese nombre ya existe o está reservado para un alta pendiente.");
             if (!_state.Accounts.Any(a => a.Id == id)) throw new InvalidOperationException("La cuenta ya no existe.");
             SaveState(_state with { Accounts = _state.Accounts.Select(a => a.Id == id ? a with { Name = name } : a).ToArray() });
         }
@@ -255,7 +264,22 @@ internal sealed class ClaudeAccounts : IDisposable
         var account = _state.Accounts.Single(a => a.Id == id);
         if (current?.Identity == account.Identity) throw new InvalidOperationException("No se puede eliminar la cuenta activa de Claude.");
         // The protected credential file remains as a recoverable local backup.
-        SaveState(_state with { Accounts = _state.Accounts.Where(a => a.Id != id).ToArray() });
+        SaveState(_state with
+        {
+            Accounts = _state.Accounts.Where(a => a.Id != id).ToArray(),
+            ActiveId = _state.ActiveId == id ? null : _state.ActiveId
+        });
+        _next.Remove(id);
+        if (_current?.Identity == account.Identity) _current = null;
+        var retained = _readings.Where(p => p.Key != id && p.Value.Identity != account.Identity)
+            .ToDictionary(p => p.Key, p => p.Value);
+        if (retained.Count != _readings.Count)
+        {
+            _readings = retained;
+            try { AtomicFile.WriteText(_cache, JsonSerializer.Serialize(retained)); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            { _log("No se pudo limpiar la caché de cuotas de Claude.", ex); }
+        }
     }, token);
 
     public async Task SetEnabledAsync(bool enabled, CancellationToken token = default)
@@ -263,6 +287,7 @@ internal sealed class ClaudeAccounts : IDisposable
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
+            if (ConfigurationWarning is { } warning) throw new InvalidOperationException(warning);
             if (!enabled && _state.Pending is not null) throw new InvalidOperationException("Completa o cancela el alta de Claude antes de desactivarlo.");
             AtomicFile.WriteText(_config, JsonSerializer.Serialize(new Dictionary<string, bool> { [ProviderIds.Claude] = enabled }));
             _enabled = enabled;
@@ -283,7 +308,11 @@ internal sealed class ClaudeAccounts : IDisposable
 
     public async Task RefreshAsync(bool all, CancellationToken token = default)
     {
-        if (!_enabled || _indexUnavailable || !await _gate.WaitAsync(0, token).ConfigureAwait(false)) return;
+        if (!_enabled || _indexUnavailable) return;
+        // An explicit refresh must still reach saved profiles if a live-only query is in progress.
+        // Its caller bounds the wait and each profile keeps its own cooldown.
+        if (all) await _gate.WaitAsync(token).ConfigureAwait(false);
+        else if (!await _gate.WaitAsync(0, token).ConfigureAwait(false)) return;
         try
         {
             if (!_enabled) return;
@@ -295,7 +324,7 @@ internal sealed class ClaudeAccounts : IDisposable
                 if (_state.Pending is not null) await CompleteAsync(token).ConfigureAwait(false);
             }
             else if (_state.Pending is not null) ObserveExit();
-            if (DateTimeOffset.UtcNow < _providerNext) return;
+            if (RateLimited) return;
             var live = _archive.LiveSource;
             if (DateTimeOffset.UtcNow >= _next.GetValueOrDefault("current"))
             {
@@ -322,7 +351,7 @@ internal sealed class ClaudeAccounts : IDisposable
                 else if (_current.Status is "ok" or "disconnected" && _state.ActiveId is not null) SaveState(_state with { ActiveId = null });
                 if (_current.HttpStatus == 429)
                 {
-                    _providerNext = _next["current"];
+                    Volatile.Write(ref _providerNextTicks, _next["current"].UtcTicks);
                     return;
                 }
             }
@@ -337,13 +366,20 @@ internal sealed class ClaudeAccounts : IDisposable
                     try
                     {
                         var bundle = ClaudeSessionArchive.LoadProtected<ClaudeCredentialBundle>(CredentialPath(account.Id));
-                        reading = await QueryAsync(new FixedClientSession(_archive.Session(bundle, account.Account, account.Organization)), token).ConfigureAwait(false);
+                        var session = _archive.Session(bundle, account.Account, account.Organization);
+                        reading = await QueryAsync(new FixedClientSession(session), token).ConfigureAwait(false);
+                        // A revoked Code session can still have a future local expiry. Try a distinct,
+                        // verified Desktop session only for authentication failure, never for a rate limit.
+                        if (reading.HttpStatus == 401 && bundle.CodeAuth is not null
+                            && _archive.DesktopSession(bundle, account.Account, account.Organization) is { } desktop
+                            && ClaudeSessionSource.IsCurrent(desktop) && desktop.Fingerprint != session?.Fingerprint)
+                            reading = await QueryAsync(new FixedClientSession(desktop), token).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                     catch (Exception ex) { reading = ProviderUsage.Unavailable(ProviderIds.Claude, QuotaFailure.FromException(ex)); }
                     SaveUsage(account.Id, reading);
                     _next[account.Id] = DateTimeOffset.UtcNow.AddSeconds(reading.HttpStatus == 429 ? Math.Max(60, reading.RetryAfterSeconds ?? 60) : 15);
-                    if (reading.HttpStatus == 429) { _providerNext = _next[account.Id]; break; }
+                    if (reading.HttpStatus == 429) { Volatile.Write(ref _providerNextTicks, _next[account.Id].UtcTicks); break; }
                 }
             }
         }

@@ -16,6 +16,9 @@ internal sealed record AppPaths(
     string StartupFolder,
     string StartupShortcutPath)
 {
+    // Test stores must never fall back to per-user sessions or activity databases.
+    internal bool Isolated { get; private init; }
+
     public static AppPaths Build()
     {
         var codexHome = Environment.GetEnvironmentVariable("CODEX_HOME");
@@ -34,7 +37,7 @@ internal sealed record AppPaths(
     {
         var codexHome = Path.Combine(root, "codex-home");
         var appHome = Path.Combine(root, "app-data");
-        return Create(codexHome, appHome, Path.Combine(root, "startup"));
+        return Create(codexHome, appHome, Path.Combine(root, "startup")) with { Isolated = true };
     }
 
     private static AppPaths Create(string codexHome, string appHome, string startupFolder)
@@ -99,81 +102,7 @@ internal sealed record ProfileMeta(
     string? AuthFingerprint = null,
     string? LastRefresh = null);
 
-internal sealed record UsageWindow(double? UsedPercent, int? WindowDurationMins, long? ResetsAt);
-
-internal sealed record UsageRecord
-{
-    public int? HttpStatus { get; init; }
-    public int? RetryAfterSeconds { get; init; }
-    public string? CheckedAt { get; init; }
-    public string Status { get; init; } = "never_checked";
-    public string? Error { get; init; }
-    public string? Email { get; init; }
-    public string? PlanType { get; init; }
-    public bool SessionLimitNotApplicable { get; init; }
-    public UsageWindow Session { get; init; } = new(null, null, null);
-    public UsageWindow Weekly { get; init; } = new(null, null, null);
-    public ResetInventory? Resets { get; init; }
-
-    public static UsageRecord Empty() => new();
-
-    public static UsageRecord FromError(string message) => new()
-    {
-        CheckedAt = DateTimeOffset.UtcNow.ToString("O"),
-        Status = "error",
-        Error = message,
-    };
-}
-
 internal sealed record UsageCacheFile(Dictionary<string, UsageRecord> Accounts);
-
-internal sealed record ProfileState(
-    string Name,
-    bool IsActive,
-    double? SessionUsedPercent,
-    double? SessionRemainingPercent,
-    string SessionResetLabel,
-    double? WeeklyUsedPercent,
-    double? WeeklyRemainingPercent,
-    string WeeklyResetLabel,
-    string UpdatedLabel,
-    string Status,
-    string? Error,
-    string? Email,
-    UsageWindow? SessionWindow = null,
-    UsageWindow? WeeklyWindow = null,
-    string? PlanType = null,
-    bool SessionLimitNotApplicable = false,
-    string? CheckedAt = null, ResetInventory? Resets = null);
-
-internal sealed record DashboardState(
-    ProfileState ActiveProfile,
-    IReadOnlyList<ProfileState> Profiles,
-    string SettingsSummary,
-    string DataFolder,
-    string LogsFolder,
-    bool StrictVerification,
-    string? UpdatedLabel = null, IReadOnlyList<ProviderUsage>? OtherAccounts = null, IReadOnlyList<string>? AccountOrder = null,
-    bool CodexBinaryMissing = false)
-{
-    public IReadOnlyList<OrderedAccount> OrderedAccounts => AccountOrdering.Resolve(Profiles, OtherAccounts, AccountOrder);
-}
-
-internal enum SwitchProfileStatus
-{
-    Success,
-    CodexStillRunning,
-    RequiresReauthentication,
-    RestartFailed,
-    Failed,
-}
-
-internal sealed record SwitchProfileResult(
-    SwitchProfileStatus Status,
-    string Message,
-    string? PreviousProfile,
-    string TargetProfile,
-    bool CodexWasRestarted = false);
 
 internal sealed record CredentialTransaction(
     string Id,

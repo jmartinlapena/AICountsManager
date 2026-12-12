@@ -3,10 +3,11 @@ using System.Text.RegularExpressions;
 
 namespace AICountsManager;
 
-internal sealed partial class AICountsManagerService : IDisposable
+internal sealed partial class AICountsManagerService : IDisposable, IWidgetService
 {
     private readonly AppPaths _paths;
     internal AppDiagnostics Diagnostics { get; }
+    void IWidgetService.WriteDiagnostic(string operation, Exception error) => Diagnostics.Write(operation, error);
     private readonly ProfileRepository _profiles;
     private readonly ICodexProcessController _processController;
     private readonly CodexAccountSwitcher _codexSwitcher;
@@ -15,13 +16,15 @@ internal sealed partial class AICountsManagerService : IDisposable
     private readonly WindowsIntegration _windows;
     private readonly CodexQuotaProvider _codexProvider;
     private IReadOnlyList<ProviderUsage> OtherAccounts => _accountProviders.ReadingsExcept(ProviderIds.Codex);
-    internal bool CanManageClaude => _accountProviders.CanManage(ProviderIds.Claude);
+    public bool CanManageClaude => _accountProviders.CanManage(ProviderIds.Claude);
     public string? PendingClaudeName => _accountProviders.PendingName(ProviderIds.Claude);
     private bool ProviderEnabled(string id) => _accountProviders.IsEnabled(id);
     private readonly Dictionary<string, IProviderTokenHistory> _providerHistories;
     public bool AntigravityEnabled => _accountProviders.IsEnabled(ProviderIds.Antigravity);
     private volatile bool _codexEnabled;
-    public bool CodexEnabled => _codexEnabled;
+    private readonly string? _enrollmentWarning;
+    private string? RecoveryWarning => _profiles.ConfigurationWarning ?? _enrollmentWarning;
+    public bool CodexEnabled => _codexEnabled && RecoveryWarning is null;
     public IReadOnlyList<CurrentProviderSetting> CurrentProviders => _accountProviders.Settings;
     public Task SetAntigravityEnabledAsync(bool enabled) => SetCurrentProviderEnabledAsync(ProviderIds.Antigravity, enabled);
     public async Task SetCurrentProviderEnabledAsync(string id, bool enabled)
@@ -52,16 +55,16 @@ internal sealed partial class AICountsManagerService : IDisposable
         get
         {
             var sources = new Dictionary<string, TokenHistorySnapshot>();
-            if (_codexEnabled) sources[ProviderIds.Codex] = _history.Snapshot;
+            if (CodexEnabled) sources[ProviderIds.Codex] = _history.Snapshot;
             foreach (var provider in _providerHistories)
                 if (ProviderEnabled(provider.Key)) sources[provider.Key] = provider.Value.Snapshot;
-            return sources.Count == 1 && _codexEnabled ? _history.Snapshot : ProviderHistory.Merge(sources);
+            return sources.Count == 1 && CodexEnabled ? _history.Snapshot : ProviderHistory.Merge(sources);
         }
     }
     public async Task<TokenHistorySnapshot> RefreshHistoryAsync(CancellationToken token = default)
     {
         await InitializeAsync(token);
-        if (_codexEnabled) await _history.RefreshAsync(token);
+        if (CodexEnabled) await _history.RefreshAsync(token);
         foreach (var provider in _providerHistories)
             if (ProviderEnabled(provider.Key)) await provider.Value.RefreshAsync(token);
         return History;
@@ -90,7 +93,12 @@ internal sealed partial class AICountsManagerService : IDisposable
         _paths.EnsureDirectories();
         _profiles = new ProfileRepository(paths, Log);
         _codexEnabled = _profiles.LoadAppConfig().CodexEnabled;
-        LoadEnrollment();
+        try { LoadEnrollment(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or ArgumentException or InvalidOperationException)
+        {
+            _enrollmentWarning = "No se puede leer codex-enrollment.json. El alta se ha conservado. Revisa la carpeta de datos y reinicia el gestor.";
+            Log("No se pudo leer el alta pendiente de Codex.", ex);
+        }
         _processController = processController ?? new CodexProcessController();
         var codexAppServer = appServer ?? new CodexAppServerClient(paths);
         _codexProvider = new CodexQuotaProvider(usageClient ?? new UsageClient());
@@ -98,7 +106,7 @@ internal sealed partial class AICountsManagerService : IDisposable
             claudeAccounts, _profiles.SanitizeProfileName, NotifyStateChanged, Log);
         _providerHistories = _composition.Histories;
         _codexSwitcher = new CodexAccountSwitcher(paths, _profiles, _processController, codexAppServer, _operations,
-            new(() => _codexEnabled, RequireNoEnrollment, ThrowIfDisposed, NotifyStateChanged,
+            new(() => CodexEnabled, RequireNoEnrollment, ThrowIfDisposed, NotifyStateChanged,
                 token => RefreshActiveProfileAsync(token), Log));
         _initialization = new ServiceInitialization(InitializeCoreAsync);
         _accountProviders = new AccountProviderRegistry(new[] { CreateCodexAccountProvider() }.Concat(_composition.AccountProviders(_operations, NotifyStateChanged, InitializeAsync)));
@@ -106,8 +114,8 @@ internal sealed partial class AICountsManagerService : IDisposable
 
     public DashboardState BuildDashboardState()
     {
-        var profiles = _codexEnabled ? _profiles.ListProfiles() : Array.Empty<ProfileMeta>();
         var config = _profiles.LoadAppConfig();
+        var profiles = CodexEnabled ? _profiles.ListProfiles() : Array.Empty<ProfileMeta>();
         var activeMeta = profiles.FirstOrDefault(profile =>
             string.Equals(profile.Name, config.ActiveProfile, StringComparison.OrdinalIgnoreCase));
         var usageCache = _profiles.LoadUsageCache();
@@ -120,12 +128,12 @@ internal sealed partial class AICountsManagerService : IDisposable
                 GetUsage(usageCache, profile.Name),
                 string.Equals(profile.Name, activeMeta?.Name, StringComparison.OrdinalIgnoreCase)))
             .ToList();
-        var binary = _codexEnabled ? CodexBinaryLocator.Find() : null;
+        var binary = CodexEnabled ? CodexBinaryLocator.Find() : null;
         var otherAccounts = OtherAccounts;
-        var version = typeof(AICountsManagerService).Assembly.GetName().Version?.ToString(3) ?? "3.4.1";
-        var settings = !_codexEnabled ? $"v{version} · Codex desactivado · perfiles conservados" : binary is null
+        var version = typeof(AICountsManagerService).Assembly.GetName().Version?.ToString(3) ?? "3.5.7";
+        var settings = !CodexEnabled ? $"v{version} · Codex desactivado · perfiles conservados" : binary is null
             ? $"v{version} · Codex no encontrado. Define CODEX_BINARY."
-            : $"v{version} · Watcher activo · Verificación estricta: {(config.StrictVerification ? "sí" : "no")}";
+            : $"v{version} · Verificación estricta {(config.StrictVerification ? "activada" : "desactivada")}";
 
         return new DashboardState(
             ActiveProfile: BuildProfileState(activeMeta, activeUsage, activeMeta is not null),
@@ -134,21 +142,21 @@ internal sealed partial class AICountsManagerService : IDisposable
             DataFolder: _paths.AppHome,
             LogsFolder: _paths.LogsDir,
             StrictVerification: config.StrictVerification,
-            UpdatedLabel: FormatRelative(usageCache.Accounts.Values.Select(u => u.CheckedAt).Concat(otherAccounts.Select(a => a.CheckedAt))
-                .Where(value => DateTimeOffset.TryParse(value, out _)).OrderByDescending(value => DateTimeOffset.Parse(value!)).FirstOrDefault()),
-            OtherAccounts: otherAccounts, AccountOrder: config.AccountOrder, CodexBinaryMissing: _codexEnabled && binary is null);
+            UpdatedLabel: UsagePresentation.Latest(profileViews.Select(p => p.CheckedAt).Concat(otherAccounts.Select(a => a.CheckedAt))),
+            OtherAccounts: otherAccounts, AccountOrder: config.AccountOrder, CodexBinaryMissing: CodexEnabled && binary is null,
+            RecoveryWarning: RecoveryWarning ?? _composition.ConfigurationWarning);
     }
 
     public string BuildTrayTooltip(DashboardState? state = null)
     {
         var other = state?.OtherAccounts ?? OtherAccounts;
-        if (_codexEnabled && state is { ActiveProfile.IsActive: true })
+        if (CodexEnabled && state is { ActiveProfile.IsActive: true })
         {
             var active = state.ActiveProfile;
             return TrayTooltip.Format(CurrentProviders, other, active.Name,
                 active.SessionLimitNotApplicable ? null : active.SessionRemainingPercent, active.WeeklyRemainingPercent);
         }
-        if (_codexEnabled && state is null && _profiles.LoadAppConfig().ActiveProfile is { Length: > 0 } name)
+        if (CodexEnabled && state is null && _profiles.LoadAppConfig().ActiveProfile is { Length: > 0 } name)
         {
             var usage = GetUsage(_profiles.LoadUsageCache(), name);
             return TrayTooltip.Format(CurrentProviders, other, name,
@@ -175,7 +183,7 @@ internal sealed partial class AICountsManagerService : IDisposable
     public Task SetAccountOrderAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken = default) =>
         MutateProfilesAsync(() =>
         {
-            var profiles = _codexEnabled ? _profiles.ListProfiles() : Array.Empty<ProfileMeta>();
+            var profiles = CodexEnabled ? _profiles.ListProfiles() : Array.Empty<ProfileMeta>();
             var existing = profiles.Select(p => AccountOrdering.Codex(p.Name)).Concat(OtherAccounts.Select(AccountOrdering.For)).ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (ids.Count != existing.Count || ids.Distinct(StringComparer.OrdinalIgnoreCase).Count() != ids.Count || !existing.SetEquals(ids))
                 throw new InvalidOperationException("La lista de cuentas ha cambiado. Vuelve a ordenar las cuentas actuales.");
@@ -183,7 +191,7 @@ internal sealed partial class AICountsManagerService : IDisposable
             _profiles.SaveAppConfig(config with
             {
                 AccountOrder = AccountOrdering.ReplaceVisible(config.AccountOrder, ids),
-                ProfileOrder = _codexEnabled ? ids.Where(id => id.StartsWith("codex:", StringComparison.OrdinalIgnoreCase)).Select(id => profiles.Single(p => string.Equals(AccountOrdering.Codex(p.Name), id, StringComparison.OrdinalIgnoreCase)).Name).ToArray() : config.ProfileOrder,
+                ProfileOrder = CodexEnabled ? ids.Where(id => id.StartsWith("codex:", StringComparison.OrdinalIgnoreCase)).Select(id => profiles.Single(p => string.Equals(AccountOrdering.Codex(p.Name), id, StringComparison.OrdinalIgnoreCase)).Name).ToArray() : config.ProfileOrder,
                 LastUpdatedAt = UtcNow()
             });
             return Task.CompletedTask;
@@ -203,7 +211,7 @@ internal sealed partial class AICountsManagerService : IDisposable
     public async Task<UsageRecord?> RefreshActiveProfileAsync(CancellationToken cancellationToken = default)
     {
         await InitializeAsync(cancellationToken);
-        if (!_codexEnabled) return null;
+        if (!CodexEnabled) return null;
         if (!await _usageGate.WaitAsync(0, cancellationToken))
         {
             return null;
@@ -213,7 +221,7 @@ internal sealed partial class AICountsManagerService : IDisposable
         try
         {
             var config = _profiles.LoadAppConfig();
-            if (!_codexEnabled || DateTimeOffset.UtcNow < _codexRetryAfter) return null;
+            if (!CodexEnabled || DateTimeOffset.UtcNow < _codexRetryAfter) return null;
             requestedProfile = config.ActiveProfile;
             if (string.IsNullOrWhiteSpace(config.ActiveProfile))
             {
@@ -278,7 +286,7 @@ internal sealed partial class AICountsManagerService : IDisposable
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
         cancellationToken.ThrowIfCancellationRequested();
         NotifyStateChanged();
-        if (!_codexEnabled || result is null)
+        if (!CodexEnabled || result is null)
             return OtherAccounts.Count != 0 ? "Actualización terminada. Consulta el resultado en cada cuenta." : "Historial actualizado. Añade una cuenta para consultar sus cuotas.";
         return result;
     }
@@ -287,7 +295,7 @@ internal sealed partial class AICountsManagerService : IDisposable
     {
         await InitializeAsync(cancellationToken);
         ThrowIfDisposed();
-        if (!_codexEnabled) return null;
+        if (!CodexEnabled) return null;
         if (_pendingCodex is not null) await ReconcileActiveAuthAsync(cancellationToken);
         if (!await _usageGate.WaitAsync(0, cancellationToken)) return "Ya hay una actualización en curso.";
         try
@@ -296,11 +304,11 @@ internal sealed partial class AICountsManagerService : IDisposable
             var next = _codexRetryAfter > _nextBatchAllowed ? _codexRetryAfter : _nextBatchAllowed;
             if (now < next)
                 return "Espera " + UsagePresentation.Duration((next - now).TotalSeconds) + " antes de volver a consultar Codex.";
-            var profiles = _codexEnabled ? _profiles.ListProfiles() : Array.Empty<ProfileMeta>();
+            var profiles = CodexEnabled ? _profiles.ListProfiles() : Array.Empty<ProfileMeta>();
             if (profiles.Count == 0) return null;
             Diagnostics.Write("quota.batch.begin count=" + profiles.Count);
             AuthSnapshot? live = null;
-            try { if (_codexEnabled && File.Exists(_paths.ActiveAuthPath)) live = await StableAuthFile.ReadAsync(_paths.ActiveAuthPath, cancellationToken: cancellationToken); }
+            try { if (CodexEnabled && File.Exists(_paths.ActiveAuthPath)) live = await StableAuthFile.ReadAsync(_paths.ActiveAuthPath, cancellationToken: cancellationToken); }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or JsonException) { }
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             deadline.CancelAfter(TimeSpan.FromSeconds(60));
@@ -366,7 +374,7 @@ internal sealed partial class AICountsManagerService : IDisposable
             if (!snapshot.Identity.IsUsable)
                 throw new InvalidOperationException("La sesión no contiene una identidad de cuenta verificable.");
             _profiles.AddOrUpdateFromSnapshot(profileName, snapshot);
-            Log($"Perfil '{profileName}' guardado para identidad {AuthHash.Short(snapshot.Identity.Fingerprint)}.", null);
+            Log("Perfil local guardado.", null);
         }, cancellationToken);
 
     private Task RenameProfileCoreAsync(string currentName, string newName, CancellationToken cancellationToken = default) =>
@@ -409,6 +417,8 @@ internal sealed partial class AICountsManagerService : IDisposable
                 {
                     using var globalLock = new GlobalAuthSwitchLock(_paths.CodexHome);
                     await globalLock.AcquireAsync(TimeSpan.FromSeconds(10), cancellationToken);
+                    _profiles.LoadAppConfig();
+                    if (RecoveryWarning is { } warning) throw new InvalidOperationException(warning);
                     await mutation();
                 }
                 finally { _credentialGate.Release(); }
@@ -421,7 +431,7 @@ internal sealed partial class AICountsManagerService : IDisposable
 
     private async Task ReconcileActiveAuthAsync(CancellationToken cancellationToken)
     {
-        if (_disposed || !_codexEnabled)
+        if (_disposed || !CodexEnabled)
         {
             return;
         }
@@ -431,7 +441,7 @@ internal sealed partial class AICountsManagerService : IDisposable
         {
             using var globalLock = new GlobalAuthSwitchLock(_paths.CodexHome);
             await globalLock.AcquireAsync(TimeSpan.FromSeconds(10), cancellationToken);
-            if (!_codexEnabled) return;
+            if (!CodexEnabled) return;
             if (!File.Exists(_paths.ActiveAuthPath))
             {
                 _profiles.SaveAppConfig(_profiles.LoadAppConfig() with { ActiveProfile = null, LastUpdatedAt = UtcNow() });
@@ -450,7 +460,7 @@ internal sealed partial class AICountsManagerService : IDisposable
                     _profiles.SaveAppConfig(config with { ActiveProfile = null, LastUpdatedAt = UtcNow() });
                 }
                 Log(
-                    $"auth.json pertenece a una identidad no guardada ({AuthHash.Short(live.Identity.Fingerprint)}).",
+                    "La identidad activa todavía no está guardada.",
                     null);
                 NotifyStateChanged();
                 return;
@@ -468,7 +478,7 @@ internal sealed partial class AICountsManagerService : IDisposable
             if (updated)
             {
                 Log(
-                    $"Watcher guardo una nueva generacion para '{match.Name}' ({AuthHash.Short(live.ContentFingerprint)}).",
+                    "Se guardó una nueva generación de la sesión activa.",
                     null);
             }
             NotifyStateChanged();
@@ -536,7 +546,8 @@ internal sealed partial class AICountsManagerService : IDisposable
         {
             return "never_checked";
         }
-        return DateTimeOffset.UtcNow - checkedAt > TimeSpan.FromMinutes(15)
+        return !QuotaDisplay.Recent(checkedAt, DateTimeOffset.UtcNow) || usage.Status != "ok"
+            || (usage.Session.UsedPercent is null && usage.Weekly.UsedPercent is null)
             || HasResetElapsed(usage.Session.ResetsAt) || HasResetElapsed(usage.Weekly.ResetsAt) ? "stale" : "ok";
     }
 
@@ -544,19 +555,9 @@ internal sealed partial class AICountsManagerService : IDisposable
 
     private void Log(string message, Exception? exception)
     {
-        try
-        {
-            Directory.CreateDirectory(_paths.LogsDir);
-            var line = $"[{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss}] {message}";
-            if (exception is not null)
-            {
-                line += $" {exception.GetType().Name}: {exception.Message}";
-            }
-            File.AppendAllLines(_paths.LogFilePath, [line]);
-        }
-        catch
-        {
-        }
+        var line = $"[{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss}] {message}";
+        if (exception is not null) line += " " + exception.GetType().Name;
+        AppDiagnostics.AppendBounded(_paths.LogFilePath, line + Environment.NewLine);
     }
 
     private void ThrowIfDisposed()
@@ -602,25 +603,5 @@ internal sealed partial class AICountsManagerService : IDisposable
 
     private static string FormatReset(long? unixSeconds) => UsagePresentation.Countdown(unixSeconds, DateTimeOffset.UtcNow);
 
-    internal static string FormatRelative(string? checkedAt)
-    {
-        if (!DateTimeOffset.TryParse(checkedAt, out var time))
-        {
-            return "Sin datos recientes";
-        }
-        var delta = DateTimeOffset.UtcNow - time;
-        if (delta.TotalMinutes < 1)
-        {
-            return "Actualizado ahora";
-        }
-        if (delta.TotalMinutes < 60)
-        {
-            return $"Hace {Math.Max(1, (int)delta.TotalMinutes)} min";
-        }
-        if (delta.TotalHours < 24)
-        {
-            return $"Hace {(int)delta.TotalHours} h";
-        }
-        return $"Hace {(int)delta.TotalDays} días";
-    }
+    internal static string FormatRelative(string? checkedAt) => UsagePresentation.FormatRelative(checkedAt);
 }
