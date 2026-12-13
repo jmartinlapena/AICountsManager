@@ -102,25 +102,25 @@ internal abstract class AccountCard : C.Border, IDisposable
         Automation.SetName(this, "Cuenta " + title);
         Automation.SetName(_activate, "Activar " + name);
         Automation.SetName(_more, "Opciones de " + name);
-        Background = Theme.CardBrush;
-        BorderBrush = UiTheme.Brush(Theme.HighContrast ? Theme.Text : active ? color : Theme.Text,
-            Theme.HighContrast ? (byte)255 : active ? (byte)94 : (byte)18);
+        Background = Theme.CardBrush(active);
+        var edge = provider == ProviderIds.Codex ? (byte)35 : (byte)45;
+        BorderBrush = Theme.HighContrast ? W.SystemColors.WindowTextBrush : UiTheme.Brush(color, active ? edge : (byte)0);
         _name.Text = name;
         _name.Foreground = UiTheme.Brush(Theme.Text);
         _plan.Text = plan ?? "";
         _plan.MaxWidth = 100;
-        _plan.Foreground = UiTheme.Brush(Theme.HighContrast ? Theme.Text : color);
+        var providerInk = Theme.CardText(color);
+        _plan.Foreground = UiTheme.Brush(providerInk);
         _planBadge.Visibility = _plan.Text.Length == 0 ? W.Visibility.Collapsed : W.Visibility.Visible;
-        _planBadge.Background = UiTheme.Brush(color, Theme.HighContrast ? (byte)0 : (byte)24);
+        _planBadge.Background = UiTheme.Brush(color, Theme.HighContrast ? (byte)0 : (byte)20);
         _email.Text = !string.IsNullOrWhiteSpace(email) ? email : managed ? "Perfil local" : "Solo consulta";
         _email.Foreground = _updated.Foreground = UiTheme.Brush(Theme.Muted);
         _state.Text = active ? "●  Activa" : current ? "Sesión actual" : "";
-        _state.Foreground = UiTheme.Brush(active ? Theme.Positive : Theme.Muted);
+        _state.Foreground = UiTheme.Brush(active ? providerInk : Theme.Muted);
         _state.Visibility = active || current ? W.Visibility.Visible : W.Visibility.Collapsed;
         _updated.Text = updated;
         _updated.Visibility = active || !managed ? W.Visibility.Visible : W.Visibility.Collapsed;
         _activate.Foreground = UiTheme.Brush(Theme.HighContrast ? Theme.Text : Theme.Accent);
-        _activate.Background = UiTheme.Brush(Theme.Accent, Theme.HighContrast ? (byte)0 : (byte)25);
         if (managed && !active)
         {
             if (_activate.Parent is null) _status.Children.Add(_activate);
@@ -151,7 +151,7 @@ internal abstract class AccountCard : C.Border, IDisposable
     private void ApplyMenuTheme()
     {
         Theme.Apply(_menu.Resources, false);
-        _menu.Background = UiTheme.Brush(Theme.Surface);
+        _menu.Background = UiTheme.Brush(Theme.Base);
         _menu.Foreground = UiTheme.Brush(Theme.Text);
     }
 

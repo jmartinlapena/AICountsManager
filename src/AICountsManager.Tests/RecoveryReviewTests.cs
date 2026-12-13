@@ -132,9 +132,9 @@ internal static partial class Program
         {
             var theme = new UiTheme(dark, transparent, false, SystemAccent: accent);
             var card = theme.CardOnPanel;
-            var button = UiTheme.Blend(card, theme.Accent, 25 / 255d);
+            var hover = UiTheme.Blend(card, theme.Text, 18 / 255d);
             Check(Ratio(theme.Accent, theme.Surface) >= 4.5 && Ratio(theme.Accent, card) >= 4.5
-                && Ratio(theme.Accent, button) >= 4.5 && Ratio(theme.Muted, card) >= 4.5 && Ratio(theme.Text, card) >= 4.5,
+                && Ratio(theme.Accent, hover) >= 4.5 && Ratio(theme.Muted, card) >= 4.5 && Ratio(theme.Text, card) >= 4.5,
                 "A text action or a card label lost contrast on the composited Windows tint.");
         }
         return Task.CompletedTask;

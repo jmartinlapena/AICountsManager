@@ -318,8 +318,6 @@ internal sealed class WidgetForm : IDisposable
     private void UpdateFooter(DashboardState state)
     {
         var total = state.Profiles.Count + (state.OtherAccounts?.Count ?? 0);
-        Find<C.TextBlock>("CountLabel").Text = total.ToString();
-        Find<C.Grid>("AccountsHeader").Visibility = total > 0 ? W.Visibility.Visible : W.Visibility.Collapsed;
         Find<C.Grid>("Footer").Visibility = total > 0 || _transientNotice is not null ? W.Visibility.Visible : W.Visibility.Collapsed;
         var fresh = state.Profiles.Count(p => p.Status == "ok") + (state.OtherAccounts?.Count(p => p.IsFreshAt(_displayedAt)) ?? 0);
         Find<C.TextBlock>("FooterLabel").Text = total == 0 ? "Sin cuentas guardadas" : $"{fresh}/{total} {(total == 1 ? "cuenta" : "cuentas")} al día";
@@ -574,71 +572,54 @@ internal sealed class WidgetForm : IDisposable
 
 internal sealed record UiTheme(bool Dark, bool Transparency, bool HighContrast, M.Color? TaskbarColor = null, M.Color? SystemAccent = null)
 {
-    public M.Color Surface => HighContrast ? W.SystemColors.WindowColor : Dark ? M.Color.FromRgb(22, 27, 36) : M.Color.FromRgb(241, 244, 249);
+    public M.Color Surface => HighContrast ? W.SystemColors.WindowColor : Dark ? M.Color.FromRgb(29, 30, 32) : M.Color.FromRgb(240, 242, 244);
     public M.Color Base => HighContrast ? Surface : TaskbarColor ?? Surface;
     public M.Color Text => HighContrast ? W.SystemColors.WindowTextColor : Dark ? M.Color.FromRgb(243, 245, 247) : M.Color.FromRgb(28, 32, 37);
-    public M.Color Muted => HighContrast ? Text : Dark ? M.Color.FromRgb(174, 187, 204) : M.Color.FromRgb(82, 96, 116);
-    public M.Color Positive => HighContrast ? Text : Dark ? M.Color.FromRgb(104, 221, 175) : M.Color.FromRgb(11, 112, 78);
-    // Only the fill is translucent. The same colour follows the shell behind each card,
-    // leaving text, focus indicators, icons and meters fully opaque.
-    public M.SolidColorBrush CardBrush
-    {
-        get
-        {
-            if (HighContrast) return Brush(Surface);
-            var tint = Transparency ? AcrylicTint : TaskbarColor ?? AcrylicTint;
-            var fill = Blend(tint, M.Colors.White, Dark ? .22 : .8);
-            var alpha = Dark ? (byte)58 : (byte)92;
-            return Transparency ? Brush(fill, alpha) : Brush(Blend(Base, fill, Dark ? alpha / 255d : .9));
-        }
-    }
+    public M.Color Muted => CardText(Dark ? M.Color.FromRgb(173, 182, 190) : M.Color.FromRgb(83, 95, 104));
+
+    // Tint the shell once. Neutral overlays let the same Windows backdrop show through every card.
+    private const byte ShellOpacity = 166, CardOpacity = 10, ActiveOpacity = 17;
+    private M.Color Overlay => Dark ? M.Colors.White : M.Colors.Black;
+    private M.Color RawAccent => SystemAccent ?? M.Color.FromRgb(0, 120, 212);
+    internal M.Color AcrylicTint => Blend(Surface, RawAccent, Dark ? .46 : .26);
+    private M.SolidColorBrush OverlayBrush(byte opacity) => HighContrast ? Brush(Surface) : Brush(Overlay, opacity);
+    public M.SolidColorBrush CardBrush(bool active = false) => OverlayBrush(active ? ActiveOpacity : CardOpacity);
+    private byte OverviewOpacity => Dark ? (byte)12 : CardOpacity;
+    public M.SolidColorBrush OverviewBrush => OverlayBrush(OverviewOpacity);
     internal static M.Color Blend(M.Color from, M.Color to, double amount)
     {
         byte Mix(byte start, byte end) => (byte)Math.Round(start + (end - start) * amount);
         return M.Color.FromRgb(Mix(from.R, to.R), Mix(from.G, to.G), Mix(from.B, to.B));
     }
-    private M.Color RawAccent => SystemAccent ?? M.Color.FromRgb(0, 120, 212);
-    // Tint the native acrylic with the user's actual accent in both views.
-    // Keep the shell dark/light enough for text even with a very bright/dark accent.
-    internal M.Color AcrylicTint
+    // Popups have no DWM backdrop of their own. Precompose the fill to hide text behind them.
+    private M.Color OnPanel(byte opacity)
     {
-        get
-        {
-            var accent = RawAccent;
-            var light = .2126 * accent.ScR + .7152 * accent.ScG + .0722 * accent.ScB;
-            return Blend(Surface, accent, Dark ? .25 - .05 * light : .13);
-        }
+        if (HighContrast) return Surface;
+        var panel = Transparency ? Blend(Surface, AcrylicTint, ShellOpacity / 255d) : Base;
+        return Blend(panel, Overlay, opacity / 255d);
     }
-    // A popup has no DWM backdrop of its own. Match the panel without letting
-    // the text in the underlying window show through the selected dates.
-    internal M.Color CardOnPanel
-    {
-        get
-        {
-            var panel = Transparency && !HighContrast ? Blend(Surface, AcrylicTint, ShellOpacity / 255d) : Base;
-            var card = CardBrush.Color;
-            return Blend(panel, card, card.A / 255d);
-        }
-    }
-    private const byte ShellOpacity = 173;
+    internal M.Color CardOnPanel => OnPanel(CardOpacity);
+    internal M.Color OverviewOnPanel => OnPanel(OverviewOpacity);
+    internal M.Color CardText(M.Color ink) => HighContrast ? Text : Readable(ink, OnPanel(ActiveOpacity));
+    internal M.Color SelectionTint => HighContrast ? W.SystemColors.HighlightColor : Shade(Dark ? .48 : .18);
     private M.Color Shade(double mix) => M.Color.FromRgb((byte)(RawAccent.R * (1 - mix) + (Dark ? 255 : 0) * mix), (byte)(RawAccent.G * (1 - mix) + (Dark ? 255 : 0) * mix), (byte)(RawAccent.B * (1 - mix) + (Dark ? 255 : 0) * mix));
-    public M.Color Accent
+    // Keep the original fills even for extreme accents. Only adjust low-contrast lettering.
+    private M.Color Readable(M.Color ink, M.Color background)
     {
-        get
+        static double Light(M.Color c) => .2126 * c.ScR + .7152 * c.ScG + .0722 * c.ScB + .05;
+        var target = Light(background);
+        // Taskbar colors may have a different brightness than the configured app theme.
+        var endpoint = Light(M.Colors.White) / target >= target / Light(M.Colors.Black)
+            ? M.Colors.White : M.Colors.Black;
+        for (var step = 0; step < 20; step++)
         {
-            if (HighContrast) return W.SystemColors.HighlightColor;
-            // Windows can supply almost-white, neon or almost-black accents.
-            // Retain the hue while giving labels enough contrast on both card and shell.
-            var mix = Dark ? .56 : .33;
-            while (true)
-            {
-                var shade = Shade(mix);
-                var light = .2126 * shade.ScR + .7152 * shade.ScG + .0722 * shade.ScB;
-                if ((Dark ? light >= .39 : light <= .102) || mix >= .95) return shade;
-                mix += .04;
-            }
+            var candidate = step == 0 ? ink : Blend(ink, endpoint, step / 20d);
+            var light = Light(candidate);
+            if (Math.Max(light, target) >= 4.5 * Math.Min(light, target)) return candidate;
         }
+        return endpoint;
     }
+    public M.Color Accent => HighContrast ? W.SystemColors.HighlightColor : Readable(SelectionTint, Blend(CardOnPanel, Text, 18 / 255d));
     public M.Color Warning => HighContrast ? Text : Dark ? M.Color.FromRgb(231, 189, 116) : M.Color.FromRgb(144, 88, 18);
     public M.Color Critical => HighContrast ? Text : Dark ? M.Color.FromRgb(242, 118, 114) : M.Color.FromRgb(196, 43, 28);
     public M.Color QuotaColor(QuotaSeverity severity, M.Color normal) => severity switch
@@ -652,13 +633,14 @@ internal sealed record UiTheme(bool Dark, bool Transparency, bool HighContrast, 
     public void Apply(W.ResourceDictionary resources, bool acrylic)
     {
         resources["Text"] = Brush(Text); resources["Muted"] = Brush(Muted); resources["Accent"] = Brush(Accent);
+        resources["SelectionTint"] = Brush(SelectionTint);
         resources["ToggleKnob"] = HighContrast ? W.SystemColors.HighlightTextBrush : Brush(Dark ? Base : M.Colors.White);
         resources["ShellTint"] = acrylic && !HighContrast ? Brush(AcrylicTint, ShellOpacity) : Brush(Base);
         resources["OverlayBackground"] = Brush(Surface);
         resources["OverlayEdge"] = Brush(HighContrast ? Text : Dark ? M.Color.FromRgb(70, 73, 79) : M.Color.FromRgb(197, 204, 211));
-        resources["CardBg"] = CardBrush;
+        resources["CardBg"] = CardBrush();
         resources["Line"] = Brush(Text, HighContrast ? (byte)255 : (byte)30);
-        resources["Hover"] = Brush(Text, 18); resources["Selected"] = Brush(Accent, 28); resources["ScrollThumb"] = Brush(Text, 55);
+        resources["Hover"] = Brush(Text, 18); resources["Selected"] = Brush(SelectionTint, 28); resources["ScrollThumb"] = Brush(Text, 55);
     }
     public static UiTheme Read()
     {

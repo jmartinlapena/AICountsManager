@@ -64,7 +64,7 @@ internal sealed partial class ProviderOverview
         {
             if (_theme.Transparency)
             {
-                var surface = CalendarTheme.CardOnPanel;
+                var surface = CalendarTheme.OverviewOnPanel;
                 frame.Resources["OverlayBackground"] = UiTheme.Brush(surface);
                 frame.Resources["OverlayEdge"] = UiTheme.Brush(UiTheme.Blend(surface, action, .55));
             }

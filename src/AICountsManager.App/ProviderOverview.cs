@@ -113,8 +113,8 @@ internal sealed partial class ProviderOverview : C.Border
         var focus = (System.Windows.Input.Keyboard.FocusedElement as C.Button)?.Tag as string;
         _buttons.Clear();
         _content.Children.Clear();
-        Background = _theme.CardBrush;
-        _tabsShell.Background = UiTheme.Brush(_theme.Dark ? M.Colors.Black : _theme.Muted, _theme.HighContrast ? (byte)0 : _theme.Dark ? (byte)53 : (byte)22);
+        Background = _theme.OverviewBrush;
+        _tabsShell.Background = UiTheme.Brush(_theme.Dark ? M.Colors.Black : _theme.Text, _theme.HighContrast ? (byte)0 : (byte)18);
         C.Button[] tabs = [_today, _week, _quotas, _calendar];
         for (var i = 0; i < tabs.Length; i++) StyleTab(tabs[i], (UsageView)i == SelectedView);
 
@@ -310,8 +310,8 @@ internal sealed partial class ProviderOverview : C.Border
 
     private void StyleWeekDay(C.Button button, C.TextBlock caption, bool selected)
     {
-        button.BorderBrush = selected ? UiTheme.Brush(_theme.Accent, 118) : M.Brushes.Transparent;
-        button.Background = selected ? UiTheme.Brush(_theme.Accent, 22) : M.Brushes.Transparent;
+        button.BorderBrush = selected ? UiTheme.Brush(_theme.SelectionTint, 118) : M.Brushes.Transparent;
+        button.Background = selected ? UiTheme.Brush(_theme.SelectionTint, 22) : M.Brushes.Transparent;
         caption.Foreground = UiTheme.Brush(selected ? _theme.Text : _theme.Muted);
         caption.FontWeight = selected ? W.FontWeights.SemiBold : W.FontWeights.Normal;
     }
@@ -482,7 +482,7 @@ internal sealed partial class ProviderOverview : C.Border
         tab.FontWeight = selected ? W.FontWeights.SemiBold : W.FontWeights.Normal;
         tab.Foreground = selected && _theme.HighContrast ? W.SystemColors.HighlightTextBrush : UiTheme.Brush(selected ? _theme.Text : _theme.Muted);
         tab.Background = !selected ? M.Brushes.Transparent : _theme.HighContrast ? W.SystemColors.HighlightBrush
-            : _theme.Dark ? UiTheme.Brush(_theme.Accent, 52) : UiTheme.Brush(M.Colors.White, 154);
+            : UiTheme.Brush(_theme.SelectionTint, 53);
         C.Primitives.Selector.SetIsSelected(tab, selected);
         W.Automation.AutomationProperties.SetHelpText(tab, selected ? "Vista seleccionada" : "Cambiar vista");
     }

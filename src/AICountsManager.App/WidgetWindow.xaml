@@ -88,8 +88,8 @@
         </Grid>
         <ControlTemplate.Triggers>
           <Trigger Property="IsChecked" Value="True">
-            <Setter TargetName="ToggleTrack" Property="Background" Value="{DynamicResource Accent}"/>
-            <Setter TargetName="ToggleTrack" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+            <Setter TargetName="ToggleTrack" Property="Background" Value="{DynamicResource SelectionTint}"/>
+            <Setter TargetName="ToggleTrack" Property="BorderBrush" Value="{DynamicResource SelectionTint}"/>
             <Setter TargetName="ToggleThumb" Property="Fill" Value="{DynamicResource ToggleKnob}"/>
             <Setter TargetName="ToggleThumb" Property="HorizontalAlignment" Value="Right"/>
             <Setter TargetName="ToggleThumb" Property="Margin" Value="0,0,3,0"/>
@@ -181,11 +181,6 @@
             <TextBlock x:Name="WarningText" FontSize="10.5" TextWrapping="Wrap" VerticalAlignment="Center"/>
           </DockPanel>
         </Border>
-        <Grid x:Name="AccountsHeader" Margin="3,0,3,4" MinHeight="19">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-          <TextBlock Text="Cuentas" FontSize="14" VerticalAlignment="Center" FontWeight="SemiBold"/>
-          <TextBlock x:Name="CountLabel" Grid.Column="1" Margin="7,0,0,0" FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource Muted}"/>
-        </Grid>
         <StackPanel x:Name="AccountList"/>
         <StackPanel x:Name="EnrollmentPanel" Visibility="Collapsed" Margin="10,12">
           <TextBlock x:Name="EnrollmentLabel" TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource Muted}"/>

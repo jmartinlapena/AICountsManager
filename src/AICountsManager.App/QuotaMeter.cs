@@ -60,7 +60,7 @@ internal sealed class QuotaMeter : C.StackPanel
         _label.Text = label;
         _label.Foreground = UiTheme.Brush(theme.Text);
         Percent.Text = display.RemainingText + (display.Remaining.HasValue ? " restante" : "");
-        Percent.Foreground = UiTheme.Brush(!display.Remaining.HasValue ? theme.Muted : theme.HighContrast ? theme.Text : ink);
+        Percent.Foreground = UiTheme.Brush(!display.Remaining.HasValue ? theme.Muted : theme.CardText(ink));
         Reset.Text = display.ResetText ?? fallback ?? "Sin fecha";
         Reset.Foreground = UiTheme.Brush(theme.Muted);
         Forecast.Text = display.ForecastText;
@@ -68,9 +68,9 @@ internal sealed class QuotaMeter : C.StackPanel
         Forecast.Tag = display.Pace is null ? null : "weekly-forecast";
         Forecast.Visibility = display.Pace is null ? W.Visibility.Collapsed : W.Visibility.Visible;
         Badge.Update(display.ResetNotice, theme, color);
-        Track.Background = UiTheme.Brush(theme.Text, theme.HighContrast ? (byte)90 : (byte)30);
+        Track.Background = UiTheme.Brush(theme.Text, theme.HighContrast ? (byte)90 : theme.Dark ? (byte)26 : (byte)22);
         Fill.Background = UiTheme.Brush(ink);
-        Marker.Background = UiTheme.Brush(theme.Text, 220);
+        Marker.Background = UiTheme.Brush(theme.Text, theme.HighContrast ? (byte)220 : (byte)170);
         Marker.Visibility = display.Reference is null ? W.Visibility.Collapsed : W.Visibility.Visible;
         Marker.Tag = display.Reference is null ? null : "weekly-pace-marker";
         W.Automation.AutomationProperties.SetName(this, $"{label} · {Percent.Text} · {Reset.Text} {Forecast.Text}".TrimEnd());

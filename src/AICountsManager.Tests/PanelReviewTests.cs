@@ -140,7 +140,11 @@ internal static partial class Program
         using var service = CreateService(paths);
         using var form = new WidgetForm(service, new UiTheme(true, true, false), false);
         var window = form.Visual;
-        form.ApplyState(SampleState() with { OtherAccounts = [SampleAntigravity()] });
+        form.ApplyState(SampleState() with
+        {
+            OtherAccounts = [SampleAntigravity() with { IsActive = true }],
+            AccountOrder = ["codex:Personal", "codex:Trabajo", "codex:Empresa", "provider:antigravity"]
+        });
         form.SetHistoryPreview(SampleHistory());
         window.Left = window.Top = -20000;
         window.ShowActivated = false;
@@ -152,19 +156,27 @@ internal static partial class Program
         {
             var blue = new UiTheme(dark, true, false, SystemAccent: M.Colors.DodgerBlue);
             var red = blue with { SystemAccent = M.Colors.Tomato };
-            Check(blue.CardBrush.Color.B > red.CardBrush.Color.B && red.CardBrush.Color.R > blue.CardBrush.Color.R
-                && red.CardBrush.Color.A is > 0 and < 128, "Card material ignores the Windows tint or masks the panel.");
+            var surface = dark ? M.Color.FromRgb(29, 30, 32) : M.Color.FromRgb(240, 242, 244);
+            Check(blue.Surface == surface && blue.AcrylicTint == UiTheme.Blend(surface, M.Colors.DodgerBlue, dark ? .46 : .26)
+                && blue.CardOnPanel.B > red.CardOnPanel.B && red.CardOnPanel.R > blue.CardOnPanel.R,
+                "The shell lost its original palette or the cards no longer inherit the Windows tint.");
             foreach (var theme in new[] { blue, red, red with { Transparency = false }, blue with { HighContrast = true } })
             {
                 form.SetTheme(theme);
                 window.UpdateLayout();
-                var expected = theme.CardBrush.Color;
-                Check(cards.Length == 4 && cards.Append(overview).Append(settings)
-                    .All(b => b.Background is M.SolidColorBrush brush && brush.Color == expected && b.Opacity == 1),
-                    "A dashboard, settings or account card has a different material or faded content.");
-                if (theme.HighContrast) Check(expected == W.SystemColors.WindowColor, "High contrast must use a solid system surface.");
-                if (!theme.Transparency || theme.HighContrast)
-                    Check(((M.SolidColorBrush)window.Resources["ShellTint"]).Color.A == 255, "Disabled transparency leaked the background.");
+                var shell = ((M.SolidColorBrush)window.Resources["ShellTint"]).Color;
+                var tint = theme.AcrylicTint;
+                Check(shell == (form.AcrylicEnabled ? M.Color.FromArgb(166, tint.R, tint.G, tint.B) : theme.Base),
+                    "The panel tint or opaque fallback changed.");
+                M.Color Fill(byte alpha) => theme.HighContrast ? W.SystemColors.WindowColor
+                    : dark ? M.Color.FromArgb(alpha, 255, 255, 255) : M.Color.FromArgb(alpha, 0, 0, 0);
+                bool HasFill(C.Border card, byte alpha) => card.Opacity == 1
+                    && card.Background is M.SolidColorBrush brush && brush.Color == Fill(alpha);
+                Check(HasFill(overview, dark ? (byte)12 : (byte)10) && HasFill(settings, 10),
+                    "The summary or settings no longer use the original translucent fill.");
+                Check(cards.Length == 4 && HasFill(cards[0], 17) && HasFill(cards[1], 10)
+                    && HasFill(cards[2], 10) && HasFill(cards[3], 17),
+                    "An account card lost its active or inactive fill, or its contents became translucent.");
             }
         }
         return Task.CompletedTask;
@@ -191,11 +203,11 @@ internal static partial class Program
         window.Show();
         var list = (C.StackPanel)window.FindName("AccountList");
         var cards = list.Children.Cast<W.UIElement>().ToArray();
-        var header = (C.Grid)window.FindName("AccountsHeader");
-        var count = (C.TextBlock)window.FindName("CountLabel");
+        Check(window.FindName("AccountsHeader") is null && window.FindName("CountLabel") is null,
+            "The account list still has a redundant heading or count.");
         var summary = (C.TextBlock)window.FindName("FooterLabel");
         window.UpdateLayout();
-        Check(!header.Children.OfType<C.CheckBox>().Any() && count.Text == "5" && cards.Length == 5 && cards.All(c => c.IsVisible),
+        Check(cards.Length == 5 && cards.All(c => c.IsVisible),
             "An unnecessary control is still present or a saved account is hidden.");
         Check(summary.Text.Contains("5/5") && ((C.TextBlock)window.FindName("FooterReset")).Text.Contains("Guardada"),
             "The footer ignored an inactive account.");
@@ -205,7 +217,7 @@ internal static partial class Program
         form.ApplyState(state);
         Check(list.Children.Cast<W.UIElement>().SequenceEqual(cards), "Refreshing changed account order or recreated rows.");
         form.ApplyState(original with { Profiles = original.Profiles.Select(p => p with { IsActive = false }).ToArray() });
-        Check(count.Text == "3" && list.Children.Cast<W.UIElement>().All(c => c.IsVisible),
+        Check(summary.Text.Contains("3/3") && list.Children.Count == 3 && list.Children.Cast<W.UIElement>().All(c => c.IsVisible),
             "The list disappeared when there were no active profiles.");
         return Task.CompletedTask;
     }));

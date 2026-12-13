@@ -11,7 +11,7 @@ La aplicación está hecha en C#: WinForms gestiona la bandeja del sistema y WPF
 - **Hoy** muestra el total de tokens y su reparto. Pulsa un proveedor para abrir su desglose por modelo.
 - **Semana** permite elegir un día y **Cuotas** reparte los tokens de esa semana por proveedor. Las tarjetas muestran los límites de cada cuenta.
 - **Calendario** muestra la actividad diaria. Pulsa una fecha para ver su desglose o el mes para abrir el selector de meses y años.
-- **Cuentas** incluye todos los perfiles de los proveedores habilitados. El pie resume el estado de las cuentas y el próximo reinicio. Las tarjetas siguen el color y la transparencia del panel.
+- Debajo del resumen se muestran las tarjetas de todos los perfiles de los proveedores habilitados. Las tarjetas conservan el color y la transparencia del panel. El pie indica cuántas cuentas están al día, el total y el próximo reinicio.
 - **F5** actualiza las cuotas y los resets de las cuentas guardadas, incluidas las de Claude con una sesión válida.
 
 ## Distribución de la aplicación de bandeja
