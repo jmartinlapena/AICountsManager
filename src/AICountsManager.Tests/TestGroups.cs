@@ -22,6 +22,8 @@ internal static partial class Program
             nameof(ReviewCursorNullCacheAsync),
             nameof(ReviewAllAccountsAsync),
             nameof(ReviewPanelMaterialAsync),
+            nameof(ReviewTaskbarTintAsync),
+            nameof(ReviewEnergySaverAsync),
             nameof(ReviewCalendarSelectorsAsync),
             nameof(ReviewClaudeClosedLimitsAsync),
             nameof(ReviewClaudeReopenAsync),

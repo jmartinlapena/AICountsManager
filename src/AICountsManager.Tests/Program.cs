@@ -11,6 +11,8 @@ internal static partial class Program
     [
         ("review keeps all accounts in order and includes them in the footer", ReviewAllAccountsAsync),
         ("review shares translucent Windows color across the dashboard, accounts and settings", ReviewPanelMaterialAsync),
+        ("review matches the Windows taskbar tint with and without transparency", ReviewTaskbarTintAsync),
+        ("review turns the panel solid while Windows energy saver is on", ReviewEnergySaverAsync),
         ("review keeps month, year and day selectors legible across accents and high contrast", ReviewCalendarSelectorsAsync),
         ("review uses available saved sessions without bypassing Claude rate limits", ReviewClaudeClosedLimitsAsync),
         ("review restores only meaningful Claude readings and dates inactive profiles after restart", ReviewClaudeReopenAsync),

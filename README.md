@@ -253,8 +253,8 @@ El workflow `.github/workflows/release.yml` ejecuta el mismo flujo en Windows y 
 
 ## Interfaz nativa
 
-- Tema claro u oscuro según la barra de tareas (`SystemUsesLightTheme`), aunque las aplicaciones usen otro tema. Cuando Windows aplica un color de acento a la barra, el panel incorpora ese matiz. Alto contraste respeta los colores del sistema.
-- Acrylic nativo de DWM en Windows 11 22H2 o posterior cuando los efectos de transparencia están activos. El fondo y las filas WPF dejan pasar el material del compositor; texto y barras permanecen nítidos. En otros casos se usa un fondo sólido legible.
+- Tema claro u oscuro según la barra de tareas (`SystemUsesLightTheme`), aunque las aplicaciones usen otro tema. Cuando Windows aplica un color de acento a la barra, el panel usa su misma mezcla: 80 % de `SystemAccentColorDark2` sobre el escritorio desenfocado. Alto contraste respeta los colores del sistema.
+- Acrylic nativo de DWM en Windows 11 22H2 o posterior cuando los efectos de transparencia están activos. El fondo y las filas WPF dejan pasar el material del compositor; texto y barras permanecen nítidos. Con el ahorro de energía activado, o en otros casos, se usa un fondo sólido legible.
 - Todas las tarjetas usan el mismo control de cuota. El saldo restante está debajo de la barra a la izquierda, el tiempo de reinicio a la derecha y la previsión semanal encima. Si el proveedor confirma que el plan solo tiene límite semanal, se oculta la sesión de cinco horas.
 - El panel se abre en el monitor del cursor y ajusta su tamaño al área de trabajo.
 - Las filas se reutilizan al actualizar; al retirar perfiles se liberan sus controles y menús.

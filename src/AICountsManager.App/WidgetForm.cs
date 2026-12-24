@@ -36,6 +36,7 @@ internal sealed class WidgetForm : IDisposable
     private bool _busy, _applying, _settingsVisible, _dialogOpen;
     private string? _transientNotice;
     private Interop.HwndSource? _source;
+    private EnergySaver? _energySaver;
     public event EventHandler? HideRequested;
     public bool IsDisposed { get; private set; }
     public bool Visible => _window.IsVisible;
@@ -107,6 +108,7 @@ internal sealed class WidgetForm : IDisposable
         {
             _source = Interop.HwndSource.FromHwnd(Handle);
             _source?.AddHook(WindowMessage);
+            _energySaver = new EnergySaver(Handle);
             ApplyTheme();
         };
         _window.Deactivated += (_, _) => _window.Dispatcher.BeginInvoke(() =>
@@ -169,7 +171,7 @@ internal sealed class WidgetForm : IDisposable
             TimeZoneInfo.ClearCachedData();
             if (Visible) { RefreshState(); if (!_settingsVisible) _overview.RenderPending(); }
         });
-        if (message is 0x001A or 0x031A or 0x0320) BeginInvoke(() =>
+        if (message is 0x001A or 0x031A or 0x0320 || EnergySaver.Changed(message, w, l)) BeginInvoke(() =>
         {
             var next = _fixedTheme ?? UiTheme.Read();
             // Setting the DWM dark-mode attribute can itself emit WM_THEMECHANGED.
@@ -189,7 +191,7 @@ internal sealed class WidgetForm : IDisposable
     {
         if (_source is not null)
         {
-            AcrylicEnabled = WindowMaterial.Apply(Handle, _theme.Dark, _theme.Transparency && !_theme.HighContrast);
+            AcrylicEnabled = WindowMaterial.Apply(Handle, _theme.Dark, _theme.Transparency && !_theme.HighContrast, _theme.TaskbarColor is not null);
             _source.CompositionTarget.BackgroundColor = AcrylicEnabled ? M.Colors.Transparent : _theme.Base;
         }
         _window.Background = AcrylicEnabled ? M.Brushes.Transparent : UiTheme.Brush(_theme.Base);
@@ -564,7 +566,7 @@ internal sealed class WidgetForm : IDisposable
     public void Dispose()
     {
         if (IsDisposed) return;
-        IsDisposed = true; _overview.ClosePicker(); _addMenu.IsOpen = false; _addMenu.Items.Clear(); _lifetime.Cancel(); _historyTimer.Stop(); _clock.Stop(); _source?.RemoveHook(WindowMessage);
+        IsDisposed = true; _overview.ClosePicker(); _addMenu.IsOpen = false; _addMenu.Items.Clear(); _lifetime.Cancel(); _historyTimer.Stop(); _clock.Stop(); _energySaver?.Dispose(); _source?.RemoveHook(WindowMessage);
         foreach (var card in _externalRows.Values) card.Dispose(); _externalRows.Clear();
         foreach (var row in _rows.Values) row.Dispose(); _rows.Clear(); _window.Close(); _lifetime.Dispose();
     }
@@ -578,10 +580,12 @@ internal sealed record UiTheme(bool Dark, bool Transparency, bool HighContrast, 
     public M.Color Muted => CardText(Dark ? M.Color.FromRgb(173, 182, 190) : M.Color.FromRgb(83, 95, 104));
 
     // Tint the shell once. Neutral overlays let the same Windows backdrop show through every card.
-    private const byte ShellOpacity = 166, CardOpacity = 10, ActiveOpacity = 17;
+    private const byte CardOpacity = 10, ActiveOpacity = 17;
+    // Windows paints its accented taskbar with 80% SystemAccentColorDark2 over the blurred desktop.
+    private byte ShellOpacity => TaskbarColor is null ? (byte)166 : (byte)204;
     private M.Color Overlay => Dark ? M.Colors.White : M.Colors.Black;
     private M.Color RawAccent => SystemAccent ?? M.Color.FromRgb(0, 120, 212);
-    internal M.Color AcrylicTint => Blend(Surface, RawAccent, Dark ? .46 : .26);
+    internal M.Color AcrylicTint => TaskbarColor ?? Blend(Surface, RawAccent, Dark ? .46 : .26);
     private M.SolidColorBrush OverlayBrush(byte opacity) => HighContrast ? Brush(Surface) : Brush(Overlay, opacity);
     public M.SolidColorBrush CardBrush(bool active = false) => OverlayBrush(active ? ActiveOpacity : CardOpacity);
     private byte OverviewOpacity => Dark ? (byte)12 : CardOpacity;
@@ -595,7 +599,9 @@ internal sealed record UiTheme(bool Dark, bool Transparency, bool HighContrast, 
     private M.Color OnPanel(byte opacity)
     {
         if (HighContrast) return Surface;
-        var panel = Transparency ? Blend(Surface, AcrylicTint, ShellOpacity / 255d) : Base;
+        // The taskbar tint lets the real desktop through. Assume a mid-tone behind it to keep small text legible.
+        var behind = TaskbarColor is null ? Surface : M.Color.FromRgb(128, 128, 128);
+        var panel = Transparency ? Blend(behind, AcrylicTint, ShellOpacity / 255d) : Base;
         return Blend(panel, Overlay, opacity / 255d);
     }
     internal M.Color CardOnPanel => OnPanel(CardOpacity);
@@ -649,14 +655,17 @@ internal sealed record UiTheme(bool Dark, bool Transparency, bool HighContrast, 
             using var settings = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
             // Taskbar theme can differ from the apps theme: intentionally use SystemUsesLightTheme.
             var dark = settings?.GetValue("SystemUsesLightTheme") is not int light || light == 0;
-            var transparent = settings?.GetValue("EnableTransparency") is int enabled && enabled == 1;
+            var transparent = settings?.GetValue("EnableTransparency") is int enabled && enabled == 1 && !EnergySaver.IsOn;
             using var colors = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent");
             // Explorer's menu colors are COLORREF (low byte red), not ARGB.
             static M.Color? ReadColor(object? value) => value is int raw
                 ? M.Color.FromRgb((byte)raw, (byte)(raw >> 8), (byte)(raw >> 16)) : null;
             var systemAccent = ReadColor(colors?.GetValue("AccentColorMenu")) ?? W.SystemParameters.WindowGlassColor;
+            // AccentPalette holds eight RGBA entries. The sixth is SystemAccentColorDark2, the taskbar color.
+            static M.Color? ReadTaskbar(object? value) => value is byte[] { Length: >= 24 } palette
+                ? M.Color.FromRgb(palette[20], palette[21], palette[22]) : null;
             var tint = dark && settings?.GetValue("ColorPrevalence") is 1
-                ? ReadColor(colors?.GetValue("StartColorMenu")) : null;
+                ? ReadTaskbar(colors?.GetValue("AccentPalette")) ?? ReadColor(colors?.GetValue("StartColorMenu")) : null;
             return new UiTheme(dark, transparent, W.SystemParameters.HighContrast, tint, systemAccent);
         }
         catch { return new UiTheme(true, false, W.SystemParameters.HighContrast); }
@@ -671,6 +680,22 @@ internal static class WindowMaterial
     [DllImport("dwmapi.dll")] private static extern int DwmExtendFrameIntoClientArea(IntPtr h, ref Margins margins);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr h);
+    [StructLayout(LayoutKind.Sequential)] private struct AccentPolicy { public int State, Flags; public uint Color; public int Animation; }
+    [StructLayout(LayoutKind.Sequential)] private struct CompositionData { public int Attribute; public IntPtr Data; public int Size; }
+    [DllImport("user32.dll")] private static extern int SetWindowCompositionAttribute(IntPtr h, ref CompositionData data);
+    // DWM's own acrylic always adds gray. This blur is neutral, so WPF can apply the taskbar tint on top.
+    private static bool Blur(IntPtr h, bool enabled)
+    {
+        var policy = new AccentPolicy { State = enabled ? 4 : 0, Color = enabled ? 0x01000000u : 0 };
+        var pin = GCHandle.Alloc(policy, GCHandleType.Pinned);
+        try
+        {
+            var data = new CompositionData { Attribute = 19, Data = pin.AddrOfPinnedObject(), Size = Marshal.SizeOf<AccentPolicy>() };
+            return SetWindowCompositionAttribute(h, ref data) != 0;
+        }
+        catch (EntryPointNotFoundException) { return false; }
+        finally { pin.Free(); }
+    }
     public static uint Dpi(IntPtr h) { try { return Math.Max(96, GetDpiForWindow(h)); } catch (EntryPointNotFoundException) { return 96; } }
     public static void Position(IntPtr h, int x, int y) => SetWindowPos(h, IntPtr.Zero, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010);
     internal static int? ReadBackdrop(IntPtr window)
@@ -678,7 +703,7 @@ internal static class WindowMaterial
         try { return DwmGetWindowAttribute(window, 38, out var material, sizeof(int)) == 0 ? material : null; }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { return null; }
     }
-    public static bool Apply(IntPtr h, bool dark, bool transparency)
+    public static bool Apply(IntPtr h, bool dark, bool transparency, bool taskbarTint = false)
     {
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)) return false;
         try
@@ -689,13 +714,41 @@ internal static class WindowMaterial
             var borderColor = unchecked((int)0xFFFFFFFE); // DWMWA_COLOR_NONE
             DwmSetWindowAttribute(h, 34, ref borderColor, 4);
             if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621)) return false;
-            var backdrop = transparency ? 3 : 1; // DWMSBT_TRANSIENTWINDOW / DWMSBT_NONE
+            var blur = Blur(h, transparency && taskbarTint) && transparency && taskbarTint;
+            var backdrop = transparency && !blur ? 3 : 1; // DWMSBT_TRANSIENTWINDOW / DWMSBT_NONE
             var ok = DwmSetWindowAttribute(h, 38, ref backdrop, 4) == 0;
             var margins = ok && transparency ? new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 } : new Margins();
-            if (DwmExtendFrameIntoClientArea(h, ref margins) == 0 && ok && transparency && ReadBackdrop(h) == 3) return true;
+            if (DwmExtendFrameIntoClientArea(h, ref margins) == 0 && ok && transparency && ReadBackdrop(h) == backdrop) return true;
+            if (blur) Blur(h, false);
             backdrop = 1; DwmSetWindowAttribute(h, 38, ref backdrop, 4);
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { }
         return false;
     }
+}
+
+// Windows menus turn solid while energy saver is on. Follow the same system notifications, without polling.
+internal sealed class EnergySaver : IDisposable
+{
+    internal const int PowerBroadcast = 0x0218, SettingChange = 0x8013;
+    // Windows 11 24H2 renamed battery saver to energy saver and added a second setting. Either one counts.
+    internal static readonly Guid BatterySaver = new("e00958c0-c213-4ace-ac77-fecced2eeea5"), Energy = new("550e8400-e29b-41d4-a716-446655440000");
+    [StructLayout(LayoutKind.Sequential)] private struct PowerStatus { public byte Line, Battery, Percent, Saver; public int Life, FullLife; }
+    [DllImport("kernel32.dll")] private static extern bool GetSystemPowerStatus(out PowerStatus status);
+    [DllImport("user32.dll")] private static extern IntPtr RegisterPowerSettingNotification(IntPtr window, ref Guid setting, int flags);
+    [DllImport("user32.dll")] private static extern bool UnregisterPowerSettingNotification(IntPtr handle);
+    private static volatile bool _battery = GetSystemPowerStatus(out var status) && status.Saver == 1, _energy;
+    private readonly IntPtr[] _registrations;
+    public static bool IsOn => _battery || _energy;
+    public EnergySaver(IntPtr window) => _registrations = [Register(window, BatterySaver), Register(window, Energy)];
+    private static IntPtr Register(IntPtr window, Guid setting) => RegisterPowerSettingNotification(window, ref setting, 0);
+    // Windows also sends the current value right after registering. The pointer is only valid during the message.
+    public static bool Changed(int message, IntPtr w, IntPtr l)
+    {
+        if (message != PowerBroadcast || w != SettingChange || l == IntPtr.Zero || Marshal.ReadInt32(l, 16) < 4) return false;
+        var setting = Marshal.PtrToStructure<Guid>(l); var before = IsOn; var on = Marshal.ReadInt32(l, 20) != 0;
+        if (setting == BatterySaver) _battery = on; else if (setting == Energy) _energy = on; else return false;
+        return before != IsOn;
+    }
+    public void Dispose() { foreach (var handle in _registrations) if (handle != IntPtr.Zero) UnregisterPowerSettingNotification(handle); }
 }

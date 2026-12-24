@@ -134,6 +134,66 @@ internal static partial class Program
         return Task.CompletedTask;
     }));
 
+    private static Task ReviewTaskbarTintAsync() => InTemporaryStoreAsync(paths => RunOnUiThreadAsync(() =>
+    {
+        paths.EnsureDirectories();
+        using var service = CreateService(paths);
+        var taskbar = M.Color.FromRgb(78, 57, 45);
+        var theme = new UiTheme(true, true, false, taskbar, M.Color.FromRgb(130, 111, 88));
+        using var form = new WidgetForm(service, theme, false);
+        form.ApplyState(SampleState());
+        form.Visual.Left = form.Visual.Top = -20000; form.Visual.ShowActivated = false; form.Visual.Show();
+        M.Color Shell() => ((M.SolidColorBrush)form.Visual.Resources["ShellTint"]).Color;
+        Check(theme.AcrylicTint == taskbar && Shell() == (form.AcrylicEnabled ? M.Color.FromArgb(204, 78, 57, 45) : taskbar),
+            "The panel no longer uses the 80% taskbar tint.");
+        Check(!form.AcrylicEnabled || WindowMaterial.ReadBackdrop(form.Handle) == 1, "The gray DWM material is still under the taskbar tint.");
+        form.SetTheme(theme with { Transparency = false });
+        Check(!form.AcrylicEnabled && Shell() == taskbar, "The solid panel differs from the solid Windows taskbar.");
+        form.SetTheme(theme with { TaskbarColor = null });
+        Check(!form.AcrylicEnabled || WindowMaterial.ReadBackdrop(form.Handle) == 3, "The neutral theme lost its DWM material.");
+        return Task.CompletedTask;
+    }));
+
+    private static Task ReviewEnergySaverAsync() => InTemporaryStoreAsync(paths => RunOnUiThreadAsync(async () =>
+    {
+        paths.EnsureDirectories();
+        using var service = CreateService(paths);
+        using var form = new WidgetForm(service, startClock: false);
+        form.ApplyState(SampleState());
+        form.Visual.Left = form.Visual.Top = -20000; form.Visual.ShowActivated = false; form.Visual.Show();
+        async Task Send(Guid setting, int value)
+        {
+            var data = System.Runtime.InteropServices.Marshal.AllocHGlobal(24);
+            try
+            {
+                System.Runtime.InteropServices.Marshal.StructureToPtr(setting, data, false);
+                System.Runtime.InteropServices.Marshal.WriteInt32(data, 16, 4); System.Runtime.InteropServices.Marshal.WriteInt32(data, 20, value);
+                SendPowerMessage(form.Handle, EnergySaver.PowerBroadcast, EnergySaver.SettingChange, data);
+            }
+            finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(data); }
+            await Task.Delay(60);
+        }
+        try
+        {
+            await Task.Delay(60);
+            await Send(EnergySaver.BatterySaver, 0); await Send(EnergySaver.Energy, 0);
+            var normal = form.AcrylicEnabled;
+            foreach (var setting in new[] { EnergySaver.BatterySaver, EnergySaver.Energy })
+            {
+                await Send(setting, 1);
+                Check(EnergySaver.IsOn && !UiTheme.Read().Transparency && !form.AcrylicEnabled
+                    && ((M.SolidColorBrush)form.Visual.Resources["ShellTint"]).Color.A == 255, "Energy saver left the panel translucent.");
+                await Send(setting, 0);
+                Check(!EnergySaver.IsOn && form.AcrylicEnabled == normal, "The panel did not recover its transparency after energy saver.");
+            }
+            await Send(Guid.NewGuid(), 1);
+            Check(!EnergySaver.IsOn, "An unrelated power setting changed the panel.");
+        }
+        finally { using var current = new EnergySaver(form.Handle); await Task.Delay(60); }
+    }));
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern IntPtr SendPowerMessage(IntPtr window, int message, IntPtr setting, IntPtr data);
+
     private static Task ReviewPanelMaterialAsync() => InTemporaryStoreAsync(paths => RunOnUiThreadAsync(() =>
     {
         paths.EnsureDirectories();
