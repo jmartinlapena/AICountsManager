@@ -30,7 +30,7 @@ No se modifican las bases SQLite, los proyectos del disco ni `sessions`/`archive
 
 `ClaudeCodeOrganizationAdapter` trabaja exclusivamente con los índices `claude-code-sessions/<accountUuid>/<organizationUuid>/local_<uuid>.json`. Reconoce las conversaciones por `cliSessionId`, no por su nombre visible ni por el nombre del perfil.
 
-Si una conversación ya existe en el destino, conserva su `sessionId` y sus campos específicos, incluidos ajustes de ejecución y conectores. Actualiza las referencias a las carpetas existentes, título, fechas de orden y estados de organización. Una conversación nueva recibe un índice mínimo con esos metadatos; no copia configuraciones privadas de ejecución del origen. Los índices locales del destino ausentes en la cuenta saliente se conservan. Una conversación borrada en el destino (`deleted_<uuid>`) no se vuelve a crear en él.
+Si una conversación ya existe en el destino, conserva su `sessionId` y sus campos específicos, incluidos ajustes de ejecución y conectores. Actualiza las referencias a las carpetas existentes, título, fechas de orden y estados de organización. Una conversación nueva recibe un índice mínimo con esos metadatos; no copia configuraciones privadas de ejecución del origen. Los índices locales del destino ausentes en la cuenta saliente se conservan. Una conversación borrada en el destino (`deleted_<uuid>`) no se vuelve a crear en él. Si el `sessionId` ya pertenece allí a otra conversación, la entrante usa `local_<cliSessionId>` y se conservan ambas.
 
 Un directorio de origen vacío o ausente no cambia el destino. Los identificadores ambiguos o los formatos no admitidos detienen el cambio. Se limitan el número de registros, su tamaño y el tamaño del diario.
 

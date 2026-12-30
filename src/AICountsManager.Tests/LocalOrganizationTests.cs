@@ -192,6 +192,43 @@ internal static partial class Program
         Check(kept > 0 && Directory.GetFiles(Path.GetDirectoryName(pa)!, "local_*.json").Length == kept, "Switching from an account without conversations removed the target's.");
         return Task.CompletedTask;
     });
+    private static Task ClaudeOrganizationIdentifiersAsync() => InTemporaryStoreAsync(paths =>
+    {
+        paths.EnsureDirectories(); var desktop = Path.Combine(paths.AppHome, "desktop");
+        var transfer = Transfer(paths, new ClaudeCodeOrganizationAdapter(desktop));
+        string s1 = "local_" + Guid.NewGuid(), s2 = "local_" + Guid.NewGuid(), s3 = "local_" + Guid.NewGuid();
+        string c1 = Guid.NewGuid().ToString(), c2 = Guid.NewGuid().ToString();
+        // Every conversation known to either account must survive repeated switches, without duplicates or blocking.
+        void Switches(string name, (string Session, string Cli)[] source, (string Session, string Cli)[] target, params string[] expected)
+        {
+            var a = new OrganizationAccount(Guid.NewGuid().ToString(), DesktopOrg); var b = new OrganizationAccount(Guid.NewGuid().ToString(), DesktopOrg);
+            foreach (var (session, cli) in source) PutJson(ClaudeIndexPath(desktop, a, session), ClaudeIndex(session, cli, "Source", "a"));
+            foreach (var (session, cli) in target) PutJson(ClaudeIndexPath(desktop, b, session), ClaudeIndex(session, cli, "Target", "b"));
+            string[] Conversations(OrganizationAccount account) => Directory.GetFiles(Path.GetDirectoryName(ClaudeIndexPath(desktop, account, s1))!, "local_*.json")
+                .Select(f => ReadObject(f)["cliSessionId"]!.GetValue<string>()).Order().ToArray();
+            for (var round = 0; round < 2; round++)
+            {
+                TransferOrganization(transfer, "a", "b", a, b);
+                Check(Conversations(b).SequenceEqual(expected.Order()), name + ": the target lost or duplicated a conversation.");
+                TransferOrganization(transfer, "b", "a", b, a);
+                Check(Conversations(a).SequenceEqual(expected.Order()), name + ": the way back lost or duplicated a conversation.");
+            }
+        }
+        Switches("Session continued", [(s1, c2)], [(s1, c1)], c2);
+        Switches("Crossed identifiers", [(s1, c2), (s2, c1)], [(s1, c1)], c1, c2);
+        Switches("Conversation under another session", [(s1, c2)], [(s1, c1), (s3, c2)], c1, c2);
+        Switches("Swapped sessions", [(s1, c2), (s2, c1)], [(s1, c1), (s2, c2)], c1, c2);
+        Switches("Empty source", [], [(s1, c1), (s2, c2)], c1, c2);
+        // The derived session ID must also respect a deletion made in the target.
+        var from = new OrganizationAccount(Guid.NewGuid().ToString(), DesktopOrg); var to = new OrganizationAccount(Guid.NewGuid().ToString(), DesktopOrg);
+        PutJson(ClaudeIndexPath(desktop, from, s1), ClaudeIndex(s1, c2, "Source", "a")); PutJson(ClaudeIndexPath(desktop, from, s2), ClaudeIndex(s2, c1, "Source", "a"));
+        PutJson(ClaudeIndexPath(desktop, to, s1), ClaudeIndex(s1, c1, "Target", "b"));
+        TransferOrganization(transfer, "a", "b", from, to);
+        var derived = ClaudeIndexPath(desktop, to, "local_" + c2); Check(File.Exists(derived), "A crossed conversation did not get a stable session ID.");
+        File.Delete(derived); AtomicFile.WriteText(Path.Combine(Path.GetDirectoryName(derived)!, "deleted_" + c2), "1");
+        TransferOrganization(transfer, "a", "b", from, to); Check(!File.Exists(derived), "A deleted crossed conversation reappeared.");
+        return Task.CompletedTask;
+    });
     private static Task ClaudeOrganizationSwitchAsync() => InTemporaryStoreAsync(async paths =>
     {
         paths.EnsureDirectories(); using var fixture = new ClaudeFixtureStore(paths); fixture.Login(DesktopAccount);

@@ -51,15 +51,24 @@ internal sealed class ClaudeCodeOrganizationAdapter(string desktopHome) : ILocal
         // Missing source directory means unobserved organization, not an authoritative empty account.
         if (!Directory.Exists(sourcePath)) return [];
         var from = ReadIndex(sourcePath); var to = ReadIndex(targetPath); var changes = new List<OrganizationFile>();
-        var byPath = to.Values.ToDictionary(e => e.Path, StringComparer.OrdinalIgnoreCase);
+        // Target files not yet paired. A conversation is its cliSessionId, so those pairs are settled first.
+        var free = to.Where(p => !from.ContainsKey(p.Key)).ToDictionary(p => p.Value.Path, p => p.Value, StringComparer.OrdinalIgnoreCase);
         // Additive only: a conversation that only the target knows about is never removed.
         foreach (var (cliId, entry) in from)
         {
             var session = entry.Data["sessionId"]!.GetValue<string>();
-            // The same session may have moved to a new cliSessionId since the target last saw it.
-            if (!to.TryGetValue(cliId, out var existing) && !byPath.TryGetValue(Path.Combine(targetPath, session + ".json"), out existing)
-                && File.Exists(Path.Combine(targetPath, "deleted_" + session[6..]))) continue; // Deleted by the user in the target.
-            var record = existing.Data?.DeepClone().AsObject() ?? new JsonObject { ["sessionId"] = entry.Data["sessionId"]!.DeepClone() };
+            if (!to.TryGetValue(cliId, out var existing))
+            {
+                var samePath = Path.Combine(targetPath, session + ".json");
+                // The same session may have moved to a new cliSessionId since the target last saw it.
+                if (!free.Remove(samePath, out existing))
+                {
+                    // That session ID holds another conversation in the target. Derive a stable one, so later switches agree.
+                    if (File.Exists(samePath)) session = "local_" + cliId;
+                    if (File.Exists(Path.Combine(targetPath, "deleted_" + session[6..]))) continue; // Deleted by the user in the target.
+                }
+            }
+            var record = existing.Data?.DeepClone().AsObject() ?? new JsonObject { ["sessionId"] = session };
             foreach (var key in Fields) { record.Remove(key); if (entry.Data[key] is { } value) record[key] = value.DeepClone(); }
             var destination = existing.Path ?? Path.Combine(targetPath, session + ".json");
             OrganizationFiles.RequirePath(Root, destination);

@@ -128,6 +128,7 @@ internal static partial class Program
             nameof(CodexOrganizationRoundTripAsync),
             nameof(CodexOrganizationSwitchAsync),
             nameof(ClaudeOrganizationRoundTripAsync),
+            nameof(ClaudeOrganizationIdentifiersAsync),
             nameof(ClaudeOrganizationSwitchAsync),
             nameof(OrganizationRecoveryAsync),
             nameof(CodexOrganizationRecoveryAsync),

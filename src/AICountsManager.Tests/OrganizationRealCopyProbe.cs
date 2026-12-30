@@ -14,17 +14,23 @@ internal static partial class Program
         var a = new OrganizationAccount(auth.Identity.AccountId!, auth.Identity.UserId!);
         var b = new OrganizationAccount(Guid.NewGuid().ToString(), Guid.NewGuid().ToString());
         var copy = Path.Combine(paths.CodexHome, ".codex-global-state.json"); AtomicFile.WriteBytes(copy, codexBefore);
-        var transfer = Transfer(paths, new CodexOrganizationAdapter(paths.CodexHome));
-        TransferOrganization(transfer, "copy-a", "copy-b", a, b); SimulateCodexBootstrap(copy, b);
-        var changed = ReadObject(copy); var project = "probe-" + Guid.NewGuid();
-        var projects = changed["local-projects"]!.AsObject(); var previousCount = projects.Count;
-        projects[project] = new JsonObject { ["id"] = project, ["name"] = "Isolated probe", ["rootPaths"] = new JsonArray(paths.CodexHome) };
-        changed["project-order"]!.AsArray().Insert(0, JsonValue.Create(project)); PutJson(copy, changed);
-        TransferOrganization(transfer, "copy-b", "copy-a", b, a); SimulateCodexBootstrap(copy, a);
-        Check(ReadObject(copy)["local-projects"]![project] is not null, "Real-format Codex copy did not propagate the new local reference.");
-        changed = ReadObject(copy); changed["local-projects"]!.AsObject().Remove(project); changed["project-order"]!.AsArray().RemoveAt(0); PutJson(copy, changed);
-        TransferOrganization(transfer, "copy-a", "copy-b", a, b); SimulateCodexBootstrap(copy, b);
-        Check(ReadObject(copy)["local-projects"]![project] is null, "Real-format Codex copy resurrected a deleted reference.");
+        // Clients without per-account state share one global organization, so there is nothing to transfer.
+        var codexScoped = ReadObject(copy)["electron-account-renderer-state-v1"] is not null; var previousCount = 0;
+        if (codexScoped)
+        {
+            var transfer = Transfer(paths, new CodexOrganizationAdapter(paths.CodexHome));
+            TransferOrganization(transfer, "copy-a", "copy-b", a, b); SimulateCodexBootstrap(copy, b);
+            var changed = ReadObject(copy); var project = "probe-" + Guid.NewGuid();
+            var projects = changed["local-projects"]!.AsObject(); previousCount = projects.Count;
+            projects[project] = new JsonObject { ["id"] = project, ["name"] = "Isolated probe", ["rootPaths"] = new JsonArray(paths.CodexHome) };
+            changed["project-order"]!.AsArray().Insert(0, JsonValue.Create(project)); PutJson(copy, changed);
+            TransferOrganization(transfer, "copy-b", "copy-a", b, a); SimulateCodexBootstrap(copy, a);
+            Check(ReadObject(copy)["local-projects"]![project] is not null, "Real-format Codex copy did not propagate the new local reference.");
+            changed = ReadObject(copy); changed["local-projects"]!.AsObject().Remove(project); changed["project-order"]!.AsArray().RemoveAt(0); PutJson(copy, changed);
+            TransferOrganization(transfer, "copy-a", "copy-b", a, b); SimulateCodexBootstrap(copy, b);
+            Check(ReadObject(copy)["local-projects"]![project] is not null, "Real-format Codex copy removed a reference that only the target kept.");
+        }
+        else Check(new CodexOrganizationAdapter(paths.CodexHome).Prepare(a, b).Count == 0, "A shared Codex organization was modified.");
 
         var realRoot = Path.Combine(desktop, "claude-code-sessions");
         var directories = Directory.EnumerateDirectories(realRoot).SelectMany(Directory.EnumerateDirectories)
@@ -49,6 +55,9 @@ internal static partial class Program
             TransferOrganization(claude, "claude-copy-b", "claude-copy-a", cb, ca);
             var returned = Directory.GetFiles(Path.Combine(adapter.Root, ca.AccountId, ca.ContextId), "local_*.json").Select(ReadObject).Single(r => r["cliSessionId"]!.GetValue<string>() == cli);
             Check(returned["title"]!.GetValue<string>() == "Renamed only in isolated copy", "Real-format Claude round-trip lost the latest title.");
+            var empty = new OrganizationAccount(Guid.NewGuid().ToString(), ca.ContextId); Directory.CreateDirectory(Path.Combine(adapter.Root, empty.AccountId, empty.ContextId));
+            TransferOrganization(claude, "claude-copy-empty", "claude-copy-a", empty, ca);
+            Check(Directory.GetFiles(Path.Combine(adapter.Root, ca.AccountId, ca.ContextId), "local_*.json").Length == originals.Count, "Switching from an empty account removed real conversations.");
             claudeHashesUnchanged = originals.All(f => File.ReadAllBytes(f.Key).SequenceEqual(f.Value));
         }
         var codexUnchanged = File.ReadAllBytes(original).SequenceEqual(codexBefore);
@@ -56,7 +65,7 @@ internal static partial class Program
         await File.WriteAllTextAsync(report, JsonSerializer.Serialize(new
         {
             Mode = "Isolated copies; no live accounts switched; no clients opened or closed",
-            CodexProjects = previousCount, CodexRoundTrip = true, CodexOriginalUnchanged = codexUnchanged,
+            CodexProjects = previousCount, CodexRoundTrip = codexScoped, CodexOriginalUnchanged = codexUnchanged,
             ClaudeIndices = claudeCount, ClaudeRoundTrip = claudeCount > 0, ClaudeOriginalsUnchanged = claudeHashesUnchanged
         }, new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine(await File.ReadAllTextAsync(report));
