@@ -246,10 +246,12 @@ internal static partial class Program
         Check(failed && File.ReadAllBytes(target).SequenceEqual(before) && authBefore.All(p => fixture.Digests()[p.Key] == p.Value), "Claude credential failure did not restore organization and auth exactly.");
         Check(accounts.State.ActiveId == second.Id, "Failed Claude switch changed active account.");
         fixture.Archive.AfterWriteForTesting = null; await accounts.SwitchAsync(first.Id);
+        Check(accounts.State.Accounts.Select(x => x.Id).SequenceEqual(new[] { first.Id, second.Id }), "Activating a Claude account reordered the accounts.");
         Check(ReadObject(target)["title"]!.GetValue<string>() == "Newest B" && accounts.State.ActiveId == first.Id, "Claude account activation did not transfer organization.");
         Check((await fixture.Archive.IdentifyAsync(null, default))?.Account == DesktopAccount, "Organization transfer changed Claude authentication semantics.");
         var edited = ReadObject(target); edited["title"] = "Newest A"; PutJson(target, edited);
         await accounts.SwitchAsync(second.Id);
+        Check(accounts.State.Accounts.Select(x => x.Id).SequenceEqual(new[] { first.Id, second.Id }), "Switching back reordered the Claude accounts.");
         Check(ReadObject(source)["title"]!.GetValue<string>() == "Newest A", "Claude service round-trip did not use the latest outgoing organization.");
         // A broken organization file must not affect quota queries or cause an idle scan.
         AtomicFile.WriteText(target, "invalid-json-for-unrelated-operation");

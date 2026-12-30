@@ -158,7 +158,8 @@ internal sealed class ClaudeAccounts : IDisposable
         ClaudeSessionArchive.SaveProtected(CredentialPath(account.Id), bundle);
         var verified = ClaudeSessionArchive.LoadProtected<ClaudeCredentialBundle>(CredentialPath(account.Id));
         _archive.Validate(verified);
-        SaveState(_state with { Accounts = _state.Accounts.Where(a => a.Id != account.Id).Append(account).ToArray(), ActiveId = account.Id });
+        // A saved account keeps its place; only a new one goes to the end.
+        SaveState(_state with { Accounts = existing is null ? _state.Accounts.Append(account).ToArray() : _state.Accounts.Select(a => a.Id == account.Id ? account : a).ToArray(), ActiveId = account.Id });
         if (_current?.Identity == account.Identity) SaveUsage(account.Id, _current);
         return account;
     }
