@@ -180,6 +180,9 @@ internal static partial class Program
         ("architecture construction and initialization preserve existing account data", ConstructorPreservesSavedDataAsync),
         ("architecture named test groups survive insertion and reordering", NamedTestGroupsStableAsync),
         ("Claude Desktop selection respects accounts, expiry and logout", ClaudeDesktopSelectionAsync),
+        ("install locations find a runnable Codex for Store, desktop, npm and PATH installs", CodexLocationsAsync),
+        ("install locations follow Claude Desktop across package layouts", ClaudeLocationsAsync),
+        ("install locations keep Claude recovery working after the profile moves", ClaudeMovedProfileAsync),
         ("Claude Desktop Windows storage stays read-only and falls back from CLI", ClaudeDesktopStorageAsync),
         ("Claude Desktop verifies live account and organization", ClaudeDesktopIdentityAsync),
     ];

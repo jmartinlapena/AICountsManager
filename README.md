@@ -245,7 +245,8 @@ El workflow `.github/workflows/release.yml` ejecuta el mismo flujo en Windows y 
 ## Notas
 
 - Si `codex` no se detecta automaticamente, puedes definir `CODEX_BINARY` con la ruta completa al ejecutable.
-- La deteccion tambien comprueba `PATH`, `where codex`, `%LOCALAPPDATA%\\OpenAI\\Codex\\bin\\codex.exe` y paquetes `OpenAI.Codex_*` en WindowsApps.
+- La deteccion busca, por este orden: `codex.exe` en `PATH`, el paquete de Microsoft Store `OpenAI.Codex`, `%LOCALAPPDATA%\\OpenAI\\Codex\\bin` y la instalacion global de npm.
+- La sesion de Claude Desktop se localiza tanto en `%APPDATA%\\Claude` como en las carpetas de la instalacion directa y de Microsoft Store (`%LOCALAPPDATA%\\Claude-Data`).
 - Todas las consultas de uso utilizan HTTP sin lanzar procesos auxiliares: `https://chatgpt.com/backend-api/wham/usage` o la base definida en `config.toml`.
 - Las ventanas se clasifican por `windowDurationMins`: 300 minutos para la sesion de cinco horas y 10.080 minutos para la semanal.
 - Un 401/403 al consultar consumo solo indica que el `access_token` no fue aceptado; no se interpreta como prueba de que el `refresh_token` haya sido revocado.

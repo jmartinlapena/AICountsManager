@@ -7,7 +7,6 @@ namespace AICountsManager;
 // Reads only Claude Desktop's own OAuth cache. No cookies, refresh tokens or writes.
 internal sealed class ClaudeDesktopSessionSource(string directory) : IClientSessionSource
 {
-    public static string DirectoryPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Claude");
     private const int MaxBytes = 1024 * 1024;
     private const string ApiMarker = ":https://api.anthropic.com:";
     private const string ProductionClient = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";

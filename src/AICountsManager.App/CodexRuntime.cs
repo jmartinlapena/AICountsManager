@@ -1,6 +1,10 @@
+using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Security;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Win32;
 
 namespace AICountsManager;
 
@@ -160,73 +164,88 @@ internal sealed class CodexProcessController : ICodexProcessController
         && path.Contains("OpenAI.Codex_", StringComparison.OrdinalIgnoreCase);
 }
 
+// Only real executables qualify: npm's extensionless and .cmd shims cannot be started directly.
+internal sealed record CodexSearchRoots(string? Override, string Path, string LocalAppData, string AppData,
+    IReadOnlyList<string> PackageFolders, Architecture Architecture);
+
 internal static class CodexBinaryLocator
 {
-    public static string? Find()
+    private const string PackagePrefix = "OpenAI.Codex_";
+    private const string PackageKey = @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
+
+    public static string? Find() => Find(new(
+        Environment.GetEnvironmentVariable("CODEX_BINARY"),
+        Environment.GetEnvironmentVariable("PATH") ?? string.Empty,
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        InstalledPackages(),
+        RuntimeInformation.OSArchitecture));
+
+    internal static string? Find(CodexSearchRoots roots)
     {
-        var explicitPath = Environment.GetEnvironmentVariable("CODEX_BINARY");
-        if (!string.IsNullOrWhiteSpace(explicitPath) && File.Exists(explicitPath))
-        {
-            return explicitPath;
-        }
-
-        foreach (var name in new[] { "codex.exe", "codex" })
-        {
-            var fromPath = FindInPath(name);
-            if (fromPath is not null)
-            {
-                return fromPath;
-            }
-        }
-
-        var packageRoot = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-            "WindowsApps");
-        if (!Directory.Exists(packageRoot))
-        {
-            return null;
-        }
-
-        try
-        {
-            foreach (var directory in Directory.GetDirectories(packageRoot, "OpenAI.Codex_*").OrderDescending())
-            {
-                var candidate = Path.Combine(directory, "app", "resources", "codex.exe");
-                if (File.Exists(candidate))
-                {
-                    return candidate;
-                }
-            }
-        }
-        catch
-        {
-        }
-        return null;
+        if (!string.IsNullOrWhiteSpace(roots.Override) && File.Exists(roots.Override)) return roots.Override;
+        var path = roots.Path.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(segment => segment.Trim('"')).ToArray();
+        return path.Select(segment => Existing(segment, "codex.exe")).FirstOrDefault(found => found is not null)
+            ?? roots.PackageFolders.OrderByDescending(PackageVersion)
+                .Select(folder => Existing(folder, "app", "resources", "codex.exe")).FirstOrDefault(found => found is not null)
+            ?? DesktopCopy(Path.Combine(roots.LocalAppData, "OpenAI", "Codex", "bin"))
+            ?? path.Where(segment => Existing(segment, "codex.cmd") is not null)
+                .Append(Path.Combine(roots.AppData, "npm"))
+                .Select(prefix => NpmBinary(prefix, roots.Architecture)).FirstOrDefault(found => found is not null);
     }
 
-    private static string? FindInPath(string name)
+    private static string? Existing(params string[] parts)
     {
-        var path = Environment.GetEnvironmentVariable("PATH");
-        if (string.IsNullOrWhiteSpace(path))
+        try
         {
-            return null;
+            var candidate = Path.Combine(parts);
+            return File.Exists(candidate) ? candidate : null;
         }
+        catch (ArgumentException) { return null; }
+    }
 
-        foreach (var segment in path.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+    private static Version PackageVersion(string folder) =>
+        Path.GetFileName(folder).Split('_') is [_, var text, ..] && Version.TryParse(text, out var version) ? version : new Version();
+
+    // WindowsApps cannot be listed by a normal user, but each registered package records its folder.
+    private static IReadOnlyList<string> InstalledPackages()
+    {
+        try
         {
-            try
+            using var packages = Registry.CurrentUser.OpenSubKey(PackageKey);
+            if (packages is null) return [];
+            var folders = new List<string>();
+            foreach (var name in packages.GetSubKeyNames().Where(n => n.StartsWith(PackagePrefix, StringComparison.OrdinalIgnoreCase)))
             {
-                var candidate = Path.Combine(segment, name);
-                if (File.Exists(candidate))
-                {
-                    return candidate;
-                }
+                using var package = packages.OpenSubKey(name);
+                if (package?.GetValue("PackageRootFolder") is string folder) folders.Add(folder);
             }
-            catch
-            {
-            }
+            return folders;
         }
-        return null;
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException) { return []; }
+    }
+
+    private static string? DesktopCopy(string root)
+    {
+        try
+        {
+            return !Directory.Exists(root) ? null : Directory.GetDirectories(root)
+                .Select(folder => Existing(folder, "codex.exe")).Append(Existing(root, "codex.exe"))
+                .OfType<string>().OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    private static string? NpmBinary(string prefix, Architecture architecture)
+    {
+        var (platform, triple) = architecture == Architecture.Arm64
+            ? ("codex-win32-arm64", "aarch64-pc-windows-msvc") : ("codex-win32-x64", "x86_64-pc-windows-msvc");
+        var scope = Path.Combine("node_modules", "@openai");
+        var main = Path.Combine(scope, "codex");
+        return new[] { Path.Combine(main, scope, platform), Path.Combine(scope, platform), main }
+            .SelectMany(package => new[] { "bin", "codex" }.Select(folder => Existing(prefix, package, "vendor", triple, folder, "codex.exe")))
+            .FirstOrDefault(found => found is not null);
     }
 }
 
@@ -408,8 +427,16 @@ internal sealed class CodexAppServerClient : ICodexAppServerClient
             startInfo.ArgumentList.Add("stdio://");
             startInfo.Environment["CODEX_HOME"] = codexHome;
 
-            var process = Process.Start(startInfo)
-                ?? throw new InvalidOperationException("No se pudo iniciar Codex app-server.");
+            Process process;
+            try
+            {
+                process = Process.Start(startInfo)
+                    ?? throw new InvalidOperationException("No se pudo iniciar Codex app-server.");
+            }
+            catch (Win32Exception ex)
+            {
+                throw new InvalidOperationException("No se pudo iniciar Codex app-server.", ex);
+            }
             var session = new AppServerSession(process);
             try
             {

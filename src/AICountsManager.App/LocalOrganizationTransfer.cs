@@ -16,7 +16,8 @@ internal sealed record OrganizationJournal(string Id, string Provider, string Ro
     string TargetIdentity, string Stage, IReadOnlyList<OrganizationFile> Files);
 
 // Called only within the provider's existing credential lock. No watcher, timer or background scan.
-internal sealed class LocalOrganizationTransfer(ILocalOrganizationAdapter adapter, string transactions, string backups, Action requireClosed)
+internal sealed class LocalOrganizationTransfer(ILocalOrganizationAdapter adapter, string transactions, string backups, Action requireClosed,
+    Func<string, bool>? movedRoot = null)
 {
     private ILocalOrganizationAdapter Adapter => adapter;
     private void RequireClosed() => requireClosed();
@@ -50,7 +51,8 @@ internal sealed class LocalOrganizationTransfer(ILocalOrganizationAdapter adapte
     {
         if (!HasRecovery) return;
         requireClosed();
-        var journal = ProtectedJsonStore.Load<OrganizationJournal>(JournalPath); Validate(journal);
+        var journal = ProtectedJsonStore.Load<OrganizationJournal>(JournalPath);
+        journal = Rebase(journal); Validate(journal);
         if (currentIdentity == journal.TargetIdentity && journal.Stage == "applied")
         {
             // The target may have been used after a crash. Its newer edits remain authoritative.
@@ -59,6 +61,13 @@ internal sealed class LocalOrganizationTransfer(ILocalOrganizationAdapter adapte
         if (currentIdentity != journal.SourceIdentity)
             throw new InvalidOperationException("La identidad actual no coincide con el cambio interrumpido. Se conservan los respaldos sin sobrescribir la organización.");
         Restore(journal); Archive();
+    }
+    // The provider may move its whole folder between the interrupted change and this recovery.
+    private OrganizationJournal Rebase(OrganizationJournal journal)
+    {
+        var root = Path.GetFullPath(adapter.Root);
+        if (string.Equals(root, journal.Root, StringComparison.OrdinalIgnoreCase) || movedRoot?.Invoke(journal.Root) != true) return journal;
+        return journal with { Root = root, Files = journal.Files.Select(f => f with { Path = Path.Combine(root, Path.GetRelativePath(journal.Root, f.Path)) }).ToArray() };
     }
     private void Restore(OrganizationJournal journal)
     {

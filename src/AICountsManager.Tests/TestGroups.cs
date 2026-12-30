@@ -117,6 +117,11 @@ internal static partial class Program
             nameof(ClaudeDesktopStorageAsync),
             nameof(ClaudeDesktopIdentityAsync),
         ],
+        ["locations"] = [
+            nameof(CodexLocationsAsync),
+            nameof(ClaudeLocationsAsync),
+            nameof(ClaudeMovedProfileAsync),
+        ],
         ["organization"] = [
             nameof(CodexOrganizationRoundTripAsync),
             nameof(CodexOrganizationSwitchAsync),

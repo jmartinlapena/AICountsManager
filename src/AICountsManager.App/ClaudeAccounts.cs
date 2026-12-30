@@ -14,8 +14,8 @@ internal sealed class FixedClientSession(ClientSession? session) : IClientSessio
 internal sealed class ClaudeAccounts : IDisposable
 {
     private readonly ClaudeSessionArchive _archive;
-    private readonly LocalOrganizationTransfer _organization;
-    private readonly string _root, _index, _cache, _config;
+    private LocalOrganizationTransfer _organization;
+    private readonly string _appHome, _root, _index, _cache, _config;
     private readonly HttpClient _http;
     private readonly Func<string, string> _name;
     private readonly Action _changed;
@@ -45,8 +45,8 @@ internal sealed class ClaudeAccounts : IDisposable
         Func<string, string> name, Action changed, Action<string, Exception?> log)
     {
         _archive = archive; _http = http; _name = name; _changed = changed; _log = log;
-        _organization = new LocalOrganizationTransfer(new ClaudeCodeOrganizationAdapter(archive.DesktopHome),
-            Path.Combine(appHome, "transactions"), Path.Combine(appHome, "backups"), archive.RequireClosed);
+        _appHome = appHome;
+        _organization = CreateOrganization();
         _root = Path.Combine(appHome, "provider-accounts", "claude");
         _index = Path.Combine(_root, "accounts.json"); _cache = Path.Combine(appHome, "cache", "claude-accounts.json");
         _config = Path.Combine(appHome, "config", "provider-claude.json");
@@ -87,6 +87,20 @@ internal sealed class ClaudeAccounts : IDisposable
                 && _readings.GetValueOrDefault(CurrentCacheKey + session.Fingerprint) is { } current) _current = current;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or InvalidOperationException or ArgumentException) { _log("No se pudo leer la caché de Claude.", ex); }
+        if (_enabled && !_indexUnavailable) StartWatchers();
+    }
+
+    private LocalOrganizationTransfer CreateOrganization() => new(new ClaudeCodeOrganizationAdapter(_archive.DesktopHome),
+        Path.Combine(_appHome, "transactions"), Path.Combine(_appHome, "backups"), _archive.RequireClosed,
+        // The journal records the sessions folder, one level below the profile that moves.
+        root => Path.GetDirectoryName(root) is { } profile && _archive.MovedFrom(profile));
+
+    // Claude may have been installed, or have moved its profile, since the last operation.
+    private void Relocate()
+    {
+        if (!_archive.Relocate()) return;
+        _organization = CreateOrganization();
+        lock (_watchers) { foreach (var watcher in _watchers) watcher.Dispose(); _watchers.Clear(); }
         if (_enabled && !_indexUnavailable) StartWatchers();
     }
 
@@ -184,6 +198,7 @@ internal sealed class ClaudeAccounts : IDisposable
             if (!_enabled) throw new InvalidOperationException("Activa Claude en Ajustes antes de gestionar sus cuentas.");
             RequireIndex();
             _archive.RequireClosed();
+            Relocate();
             using var global = new GlobalAuthSwitchLock(_archive.DesktopConfig);
             await global.AcquireAsync(TimeSpan.FromSeconds(10), token).ConfigureAwait(false);
             _archive.Recover();
@@ -316,6 +331,7 @@ internal sealed class ClaudeAccounts : IDisposable
         try
         {
             if (!_enabled) return;
+            Relocate();
             if ((_state.Pending is not null || _archive.HasRecovery) && !_archive.Running)
             {
                 using var global = new GlobalAuthSwitchLock(_archive.DesktopConfig);

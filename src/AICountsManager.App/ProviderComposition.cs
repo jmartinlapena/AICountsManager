@@ -21,8 +21,9 @@ internal sealed class ProviderComposition : IDisposable
         var extras = additional ?? (defaults ? new IQuotaProvider[] { new CursorQuotaProvider(cursor, _http) } : []);
         Current = new CurrentProviderRegistry(paths, (primary is null ? Array.Empty<IQuotaProvider>() : [primary]).Concat(extras));
         Claude = claude ?? (defaults && additional is null ? new ClaudeAccounts(paths.AppHome,
-            new ClaudeSessionArchive(ClaudeDesktopSessionSource.DirectoryPath, ClaudeSessionSource.Home, ClaudeSessionArchive.CodeConfigPath,
-                Path.Combine(paths.TransactionsDir, "claude-rollback.bin"), _http), _http, name, changed, log) : null);
+            new ClaudeSessionArchive(ClaudeDesktopLocator.Find(), ClaudeSessionSource.Home, ClaudeSessionArchive.CodeConfigPath,
+                Path.Combine(paths.TransactionsDir, "claude-rollback.bin"), _http,
+                locate: ClaudeDesktopLocator.Find, moved: ClaudeDesktopLocator.Moved), _http, name, changed, log) : null);
         Histories = new()
         {
             [ProviderIds.Antigravity] = new AntigravityTokenHistory(geminiHome ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gemini"), Path.Combine(paths.AppHome, "cache", "antigravity_history.json")),

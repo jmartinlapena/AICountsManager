@@ -4,7 +4,7 @@ Codex y Claude permiten guardar y activar varias cuentas. Todos los proveedores 
 
 ## Claude
 
-El mismo proveedor acepta la sesión de **Claude Code o Claude Desktop en Windows**. Primero lee `CLAUDE_CONFIG_DIR/.credentials.json` o `~/.claude/.credentials.json`, exclusivamente `claudeAiOauth`. Si falta, no se puede leer o ha caducado, consulta `%APPDATA%/Claude/config.json` y `Local State`. Desktop no crea otra tarjeta ni otro selector.
+El mismo proveedor acepta la sesión de **Claude Code o Claude Desktop en Windows**. Primero lee `CLAUDE_CONFIG_DIR/.credentials.json` o `~/.claude/.credentials.json`, exclusivamente `claudeAiOauth`. Si falta, no se puede leer o ha caducado, consulta `config.json` y `Local State` del perfil de Claude Desktop (`%APPDATA%/Claude`, `%LOCALAPPDATA%/Claude-Data/<paquete>` o la carpeta privada del paquete). Desktop no crea otra tarjeta ni otro selector.
 
 La caché OAuth de Desktop se descifra en memoria con la clave de Electron protegida por DPAPI para el usuario actual y AES-256-GCM. Solo se usa el access token; no se extrae ni utiliza el refresh token. Se filtra por `lastKnownAccountUuid`, alcance `user:profile` y vigencia. V2 y las entradas de cuenta prevalecen sobre las antiguas, incluidas las marcas de eliminación. Si hay varias organizaciones posibles, no se elige una arbitrariamente. Se comprueba la cuenta y organización contra `/api/oauth/profile` antes de mostrar cuotas. La consulta de cuotas no lee cookies ni escribe Desktop. Los cambios manuales de cuenta conservan su sesión web cifrada según el documento de cuentas.
 

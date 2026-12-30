@@ -23,7 +23,10 @@ internal sealed class ClaudeSessionArchive
 {
     internal static readonly string[] AuthKeys = ["lastKnownAccountUuid", "oauth:tokenCache", "oauth:tokenCacheV2"];
     internal static readonly string[] CookieNames = ["Cookies", "Cookies-journal", "Cookies-wal", "Cookies-shm"];
-    private readonly string _desktop, _code, _codeConfig, _journal;
+    private string _desktop;
+    private readonly string _code, _codeConfig, _journal;
+    private readonly Func<string>? _locate;
+    private readonly Func<string, bool> _moved;
     private readonly Func<bool> _running;
     private readonly HttpClient _http;
     internal string DesktopHome => _desktop;
@@ -34,8 +37,18 @@ internal sealed class ClaudeSessionArchive
     internal IClientSessionSource LiveSource => new ClaudeSessionSource(_code, new ClaudeDesktopSessionSource(_desktop));
     internal bool HasRecovery => File.Exists(_journal);
 
-    public ClaudeSessionArchive(string desktop, string code, string codeConfig, string journal, HttpClient http, Func<bool>? running = null)
-    { _desktop = desktop; _code = code; _codeConfig = codeConfig; _journal = journal; _http = http; _running = running ?? IsClaudeRunning; }
+    public ClaudeSessionArchive(string desktop, string code, string codeConfig, string journal, HttpClient http, Func<bool>? running = null,
+        Func<string>? locate = null, Func<string, bool>? moved = null)
+    { _desktop = desktop; _code = code; _codeConfig = codeConfig; _journal = journal; _http = http; _running = running ?? IsClaudeRunning; _locate = locate; _moved = moved ?? (_ => false); }
+
+    // Called between operations only, so one operation always reads and writes a single folder.
+    internal bool Relocate()
+    {
+        if (_locate?.Invoke() is not { } found || string.Equals(found, _desktop, StringComparison.OrdinalIgnoreCase)) return false;
+        _desktop = found;
+        return true;
+    }
+    internal bool MovedFrom(string previous) => _moved(previous);
 
     internal static string CodeConfigPath => Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") is { Length: > 0 } custom
         ? Path.Combine(custom, ".claude.json") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude.json");
@@ -180,7 +193,7 @@ internal sealed class ClaudeSessionArchive
         if (!HasRecovery) return;
         RequireClosed();
         var recovery = LoadProtected<ClaudeArchiveRecovery>(_journal);
-        if (recovery.Desktop != Path.GetFullPath(_desktop) || recovery.Code != Path.GetFullPath(_code) || recovery.CodeConfig != Path.GetFullPath(_codeConfig)) throw new InvalidDataException("La copia de recuperación pertenece a otra instalación.");
+        if (recovery.Desktop != Path.GetFullPath(_desktop) && !_moved(recovery.Desktop) || recovery.Code != Path.GetFullPath(_code) || recovery.CodeConfig != Path.GetFullPath(_codeConfig)) throw new InvalidDataException("La copia de recuperación pertenece a otra instalación.");
         var before = recovery.Files;
         var paths = Paths(recovery.NetworkCookies ? Path.Combine(_desktop, "Network") : _desktop);
         if (before.Count != paths.Count || before.Keys.Any(k => !paths.ContainsKey(k))) throw new InvalidDataException("Copia de recuperación de Claude inválida.");
