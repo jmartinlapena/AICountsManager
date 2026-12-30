@@ -10,7 +10,7 @@ internal sealed partial class AICountsManagerService
     {
         if (live is null || saved || !live.Identity.IsUsable) _codexCurrent = null;
         else if (_codexCurrent?.Identity != live.Identity.Fingerprint)
-            _codexCurrent = new(ProviderIds.Codex, live.Identity.Fingerprint, ProviderIds.Name(ProviderIds.Codex),
+            _codexCurrent = new(ProviderIds.Codex, live.Identity.Fingerprint, ProviderIds.SessionName(ProviderIds.Codex, live.PersonName),
                 live.Identity.Email, null, null, "stale", null, []);
     }
 

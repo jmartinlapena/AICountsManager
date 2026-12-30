@@ -38,10 +38,10 @@ internal static partial class Program
         var down = (System.Windows.Controls.Button)row.Children[2];
         down.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
         await EventuallyAsync(() => Task.FromResult(order.IsEnabled));
-        Check(((System.Windows.Controls.TextBlock)((System.Windows.Controls.Grid)order.Children[0]).Children[0]).Text == "B", "Settings arrow did not reorder the list.");
+        Check(((System.Windows.Controls.TextBlock)((System.Windows.Controls.Grid)order.Children[0]).Children[0]).Text == "Codex · B", "Settings arrow did not reorder the list.");
         form.ShowSettings(false);
         var cards = (System.Windows.Controls.StackPanel)form.Visual.FindName("AccountList");
-        Check(System.Windows.Automation.AutomationProperties.GetName(cards.Children[0]) == "Cuenta B", "Dashboard ignored settings order.");
+        Check(System.Windows.Automation.AutomationProperties.GetName(cards.Children[0]) == "Cuenta Codex · B", "Dashboard ignored settings order.");
         Check(((System.Windows.Controls.TextBlock)form.Visual.FindName("TitleLabel")).Text == "AICountsManager", "Wrong application title.");
         Check(form.Visual.FindName("RuntimeLabel") is null, "Removed Codex process status is still shown.");
     }));

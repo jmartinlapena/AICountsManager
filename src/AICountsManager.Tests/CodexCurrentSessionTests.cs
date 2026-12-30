@@ -8,6 +8,10 @@ internal static partial class Program
     {
         var a = Snapshot("a", "a", "w", "1", 1700000000);
         paths.EnsureDirectories(); AtomicFile.WriteBytes(paths.ActiveAuthPath, a.Bytes);
+        Check(ProviderIds.SessionName(ProviderIds.Codex, "Ana Pérez") == "Ana" && ProviderIds.SessionName(ProviderIds.Claude, "Ana") == "Ana"
+            && ProviderIds.SessionName(ProviderIds.Codex, " ") == "Codex" && ProviderIds.SessionName(ProviderIds.Claude, null) == "Claude"
+            && ProviderIds.AccountTitle(ProviderIds.Codex, "Ana") == "Codex · Ana" && ProviderIds.AccountTitle(ProviderIds.Claude, "Claude") == "Claude",
+            "Codex and Claude do not name accounts the same way.");
         var usage = new FakeUsageClient();
         using var service = new AICountsManagerService(paths, new FakeProcessController(false), new NoPollingAppServer(), usage, false,
             new FakeQuotaProvider(), additionalProviders: []);

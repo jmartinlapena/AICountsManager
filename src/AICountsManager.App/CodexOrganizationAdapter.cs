@@ -40,26 +40,42 @@ internal sealed class CodexOrganizationAdapter(string codexHome) : ILocalOrganiz
             var value = root[field];
             if (value is not null && (field == "project-order" ? value is not JsonArray : value is not JsonObject))
                 throw new InvalidDataException("Un índice de organización de Codex tiene un formato desconocido.");
-            if (field == "thread-project-assignments") ReplaceLocalAssignments(globals, value as JsonObject);
-            else if (field == "selected-project" && value is JsonObject selected && selected["type"]?.GetValue<string>() is not ("local" or null))
+            // Additive only: whatever the target alone knows about stays. A source without data changes nothing.
+            if (value is null) continue;
+            if (field == "thread-project-assignments") MergeLocalAssignments(globals, (JsonObject)value);
+            else if (field == "project-order") globals[field] = MergeOrder((JsonArray)value, globals[field] as JsonArray);
+            else if (field == "selected-project")
             {
-                // Keep a target cloud selection, but never leave a selection of a removed local project.
-                if (globals[field] is JsonObject previous && previous["type"]?.GetValue<string>() == "local") globals.Remove(field);
+                // A source cloud selection belongs to the source account.
+                if (value["type"]?.GetValue<string>() is "local" or null) globals[field] = value.DeepClone();
             }
-            else { globals.Remove(field); if (value is not null) globals[field] = value.DeepClone(); }
+            else globals[field] = Merge((JsonObject)value, globals[field] as JsonObject);
         }
         // Do not change the owner: Codex itself saves the outgoing account and loads the prepared target scope.
         if (inactive[key] is null) inactive[key] = snapshot;
         var after = JsonSerializer.SerializeToUtf8Bytes(root);
         return [new(path, before, after)];
     }
-    private static void ReplaceLocalAssignments(JsonObject target, JsonObject? source)
+    private static JsonObject Merge(JsonObject source, JsonObject? target)
+    {
+        var result = target?.DeepClone().AsObject() ?? new JsonObject();
+        foreach (var (key, value) in source)
+            result[key] = value is JsonObject item && result[key] is JsonObject previous ? Merge(item, previous) : value?.DeepClone();
+        return result;
+    }
+    private static JsonArray MergeOrder(JsonArray source, JsonArray? target)
+    {
+        var result = source.DeepClone().AsArray();
+        foreach (var item in target ?? [])
+            if (!result.Any(x => JsonNode.DeepEquals(x, item))) result.Add(item?.DeepClone());
+        return result;
+    }
+    private static void MergeLocalAssignments(JsonObject target, JsonObject source)
     {
         if (target["thread-project-assignments"] is not null && target["thread-project-assignments"] is not JsonObject)
             throw new InvalidDataException("Índice de asociaciones de destino no válido.");
         var result = target["thread-project-assignments"]?.DeepClone().AsObject() ?? new JsonObject();
-        foreach (var p in result.ToArray()) if (p.Value?["projectKind"]?.GetValue<string>() == "local") result.Remove(p.Key);
-        if (source is not null) foreach (var p in source)
+        foreach (var p in source)
             if (p.Value is JsonObject item && item["projectKind"]?.GetValue<string>() == "local") result[p.Key] = item.DeepClone();
         target["thread-project-assignments"] = result;
     }

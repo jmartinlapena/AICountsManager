@@ -61,7 +61,8 @@ internal sealed record AuthSnapshot(
     DateTimeOffset? TokenIssuedAt,
     DateTimeOffset? AccessTokenExpiresAt,
     string? AccessToken,
-    string? AccountId)
+    string? AccountId,
+    string? PersonName = null)
 {
     public DateTimeOffset? GenerationTime => LastRefresh ?? TokenIssuedAt;
 
@@ -181,7 +182,8 @@ internal sealed record AuthSnapshot(
             TokenIssuedAt: issuedAt,
             AccessTokenExpiresAt: accessExpiresAt,
             AccessToken: FirstNonEmpty(apiKey, accessToken),
-            AccountId: FirstNonEmpty(accountId, chatGptAccountId));
+            AccountId: FirstNonEmpty(accountId, chatGptAccountId),
+            PersonName: ReadString(idClaims, "name"));
     }
 
     private static JsonObject? ParseJwtClaims(string? token)

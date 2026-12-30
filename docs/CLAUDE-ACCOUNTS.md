@@ -24,7 +24,7 @@ Las consultas usan el adaptador HTTP existente y verifican la identidad. `Actual
 
 - Desktop: las entradas `lastKnownAccountUuid`, `oauth:tokenCache` y `oauth:tokenCacheV2` de `config.json`, y los archivos `Cookies`, `Cookies-journal`, `Cookies-wal` y `Cookies-shm` de su directorio de cookies. El resto de `config.json` permanece intacto semánticamente. `Local State` no se sustituye: se comprueba la huella de su clave antes de restaurar un perfil cifrado.
 - Terminal: `claudeAiOauth` de `.credentials.json` y `oauthAccount` de `.claude.json`, conservando los demás ajustes y proyectos. Se respeta `CLAUDE_CONFIG_DIR`.
-- Los historiales, carpetas de proyectos, transcripciones, configuración MCP y credenciales de otros proveedores no se mueven. Desde 3.2.0 se sustituye la organización local del destino por la última organización saliente al activar otra cuenta guardada. [Adaptadores de Codex y Claude Code, respaldo y recuperación](LOCAL-ORGANIZATION.md).
+- Los historiales, carpetas de proyectos, transcripciones, configuración MCP y credenciales de otros proveedores no se mueven. Desde 3.2.0 se añade la organización local de la cuenta saliente a la del destino al activar otra cuenta guardada, sin retirar nada. [Adaptadores de Codex y Claude Code, respaldo y recuperación](LOCAL-ORGANIZATION.md).
 
 Los perfiles se guardan bajo `AICountsManager/provider-accounts/claude`, protegidos con DPAPI para el usuario de Windows y con permisos locales restringidos. Las consultas solo descifran la información necesaria en memoria. No se registran tokens, cookies ni cuerpos de error. Los perfiles cifrados no se trasladan entre usuarios/instalaciones de Windows: en otro equipo se inicia sesión de nuevo; el instalador de la aplicación sí es autocontenido.
 

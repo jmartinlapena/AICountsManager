@@ -51,18 +51,21 @@ internal sealed class ClaudeCodeOrganizationAdapter(string desktopHome) : ILocal
         // Missing source directory means unobserved organization, not an authoritative empty account.
         if (!Directory.Exists(sourcePath)) return [];
         var from = ReadIndex(sourcePath); var to = ReadIndex(targetPath); var changes = new List<OrganizationFile>();
+        var byPath = to.Values.ToDictionary(e => e.Path, StringComparer.OrdinalIgnoreCase);
+        // Additive only: a conversation that only the target knows about is never removed.
         foreach (var (cliId, entry) in from)
         {
-            to.TryGetValue(cliId, out var existing);
+            var session = entry.Data["sessionId"]!.GetValue<string>();
+            // The same session may have moved to a new cliSessionId since the target last saw it.
+            if (!to.TryGetValue(cliId, out var existing) && !byPath.TryGetValue(Path.Combine(targetPath, session + ".json"), out existing)
+                && File.Exists(Path.Combine(targetPath, "deleted_" + session[6..]))) continue; // Deleted by the user in the target.
             var record = existing.Data?.DeepClone().AsObject() ?? new JsonObject { ["sessionId"] = entry.Data["sessionId"]!.DeepClone() };
             foreach (var key in Fields) { record.Remove(key); if (entry.Data[key] is { } value) record[key] = value.DeepClone(); }
-            var destination = existing.Path ?? Path.Combine(targetPath, entry.Data["sessionId"]!.GetValue<string>() + ".json");
+            var destination = existing.Path ?? Path.Combine(targetPath, session + ".json");
             OrganizationFiles.RequirePath(Root, destination);
             if (existing.Path is null && File.Exists(destination)) throw new InvalidDataException("El identificador de sesión Code colisiona en la cuenta de destino.");
             changes.Add(new(destination, existing.Bytes, JsonSerializer.SerializeToUtf8Bytes(record)));
         }
-        // Replace local index membership. Transcript files and non-session account files are never removed.
-        foreach (var (cliId, entry) in to) if (!from.ContainsKey(cliId)) changes.Add(new(entry.Path, entry.Bytes, null));
         return changes;
     }
 }

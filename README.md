@@ -64,7 +64,7 @@ También existe la versión `Portable.zip`: descomprime **todo** el ZIP y ejecut
 - El botón Activar cambia al perfil guardado, con confirmación previa.
 - Actualizar (o F5) consulta las cuotas de todas las cuentas guardadas y actualiza el histórico local de tokens. Escape oculta el panel.
 - El cambio requiere que el cliente correspondiente esté cerrado. No abre ni cierra aplicaciones automáticamente y no depende de los otros proveedores.
-- Al activar otra cuenta guardada, su organización local se sustituye por la de la cuenta saliente: proyectos y chats locales de Codex, e índices de sesiones de Code en Claude Desktop. No copia carpetas ni transcripciones. [Alcance, respaldo y recuperación](docs/LOCAL-ORGANIZATION.md).
+- Al activar otra cuenta guardada, la organización local de la cuenta saliente se añade a la suya, sin borrar nada: proyectos y chats locales de Codex, e índices de sesiones de Code en Claude Desktop. No copia carpetas ni transcripciones. [Alcance, respaldo y recuperación](docs/LOCAL-ORGANIZATION.md).
 - Si Codex esta cerrado, el cambio preserva la sesión sin abrir la aplicación; el modo estricto puede usar un app-server temporal.
 - Un watcher de `auth.json` guarda inmediatamente las renovaciones de tokens en el perfil que coincide por identidad.
 - Cada cinco minutos el gestor consulta las cuotas de las sesiones activas de los proveedores habilitados. Puedes actualizar todas las cuentas a mano.

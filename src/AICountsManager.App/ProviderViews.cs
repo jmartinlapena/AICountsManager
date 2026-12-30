@@ -98,7 +98,7 @@ internal abstract class AccountCard : C.Border, IDisposable
         _provider = provider;
         var color = ProviderIcons.Color(provider, Theme);
         var managed = id is not null;
-        var title = provider == ProviderIds.Codex ? name : ProviderIds.Name(provider) + " · " + name;
+        var title = ProviderIds.AccountTitle(provider, name);
         Automation.SetName(this, "Cuenta " + title);
         Automation.SetName(_activate, "Activar " + name);
         Automation.SetName(_more, "Opciones de " + name);

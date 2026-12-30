@@ -347,8 +347,7 @@ internal sealed class WidgetForm : IDisposable
         for (var index = 0; index < accounts.Count; index++)
         {
             var account = accounts[index];
-            var name = account.Provider == ProviderIds.Codex || account.Name == ProviderIds.Name(account.Provider)
-                ? account.Name : ProviderIds.Name(account.Provider) + " · " + account.Name;
+            var name = ProviderIds.AccountTitle(account.Provider, account.Name);
             var row = new C.Grid { Margin = new W.Thickness(0, 0, 0, 4) };
             row.ColumnDefinitions.Add(new C.ColumnDefinition()); row.ColumnDefinitions.Add(new C.ColumnDefinition { Width = W.GridLength.Auto }); row.ColumnDefinitions.Add(new C.ColumnDefinition { Width = W.GridLength.Auto });
             row.Children.Add(new C.TextBlock { Text = name, Margin = new W.Thickness(30, 0, 5, 0), VerticalAlignment = W.VerticalAlignment.Center, TextTrimming = W.TextTrimming.CharacterEllipsis });

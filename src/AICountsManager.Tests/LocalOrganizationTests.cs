@@ -94,7 +94,8 @@ internal static partial class Program
         var prepared = ReadObject(path);
         Check(prepared["electron-account-renderer-state-v1"]!["owner"]!.GetValue<string>() == CodexOrganizationAdapter.Scope(a), "Transfer changed Codex's owner prematurely.");
         SimulateCodexBootstrap(path, b); var current = ReadObject(path);
-        Check(current["local-projects"]!["first"] is not null && current["local-projects"]!["stale"] is null, "Target organization was merged instead of replaced.");
+        Check(current["local-projects"]!["first"] is not null && current["local-projects"]!["stale"] is not null
+            && current["thread-project-assignments"]!["stale-chat"] is not null && current["project-order"]!.ToJsonString() == "[\"deleted\",\"first\",\"stale\"]", "The switch removed target-only organization.");
         Check(current["thread-project-assignments"]!["target-cloud"] is not null && current["thread-project-assignments"]!["source-cloud"] is null, "Cross-account cloud associations were copied or removed.");
         Check(current["electron-persisted-atom-state"]!["identity"]!.GetValue<string>() == "target", "Codex account-specific atoms were copied.");
         current["local-projects"]!.AsObject().Remove("deleted");
@@ -107,13 +108,11 @@ internal static partial class Program
         PutJson(path, current);
         TransferOrganization(transfer, "b", "a", b, a); SimulateCodexBootstrap(path, a);
         var returned = ReadObject(path);
-        Check(returned["local-projects"]!["deleted"] is null && returned["local-projects"]!["first"]!["name"]!.GetValue<string>() == "Renamed"
-            && returned["local-projects"]!["new"] is not null && returned["project-order"]!.ToJsonString() == "[\"new\",\"first\"]", "A → B → A lost create, rename, delete or project order.");
-        Check(returned["thread-project-assignments"]!["deleted-chat"] is null && returned["thread-project-assignments"]!["chat-1"]!["projectId"]!.GetValue<string>() == "new"
+        Check(returned["local-projects"]!["deleted"] is not null && returned["local-projects"]!["first"]!["name"]!.GetValue<string>() == "Renamed"
+            && returned["local-projects"]!["new"] is not null && returned["project-order"]!.ToJsonString() == "[\"new\",\"first\",\"deleted\"]", "A → B → A lost a project, its rename or the project order.");
+        Check(returned["thread-project-assignments"]!["deleted-chat"] is not null && returned["thread-project-assignments"]!["chat-1"]!["projectId"]!.GetValue<string>() == "new"
             && returned["sidebar-project-thread-orders"]!["first"]!.ToJsonString() == "[\"chat-1\",\"chat-2\"]", "A → B → A lost thread membership or order.");
         Check(returned["electron-persisted-atom-state"]!["identity"]!.GetValue<string>() == "source" && returned["unrelated-setting"]!.GetValue<string>() == "keep-global", "Target identity or global settings changed.");
-        TransferOrganization(transfer, "a", "b", a, b); SimulateCodexBootstrap(path, b);
-        Check(ReadObject(path)["local-projects"]!["deleted"] is null, "A deleted project reappeared on a later switch.");
         Check(File.ReadAllText(transcript) == "transcript" && File.ReadAllText(db) == "database", "Transfer touched histories or the shared database.");
         Check(!transfer.HasRecovery && Directory.GetFiles(paths.BackupsDir, "organization-*.bin").Length == 1, "Backups grow across successful changes.");
         return Task.CompletedTask;
@@ -138,7 +137,7 @@ internal static partial class Program
         {
             Check((await service.SwitchToProfileAsync("AccountB")).Status == SwitchProfileStatus.Success, "Successful service switch was blocked.");
             var target = ReadObject(path)["electron-account-renderer-state-v1"]!["inactive"]![CodexOrganizationAdapter.Scope(new("account-b", "user-b"))]!["globals"]!;
-            Check(target["local-projects"]!["first"] is not null && target["local-projects"]!["stale"] is null, "Service did not invoke the organization adapter.");
+            Check(target["local-projects"]!["first"] is not null && target["local-projects"]!["stale"] is not null, "Service did not invoke the organization adapter.");
         }
         PutJson(path, new JsonObject { ["electron-account-renderer-state-v1"] = new JsonObject { ["inactive"] = "unknown" } });
         before = File.ReadAllBytes(path);
@@ -173,22 +172,24 @@ internal static partial class Program
         var record = ReadObject(pb); var copiedNew = ClaudeIndexPath(desktop, b, sessionNew);
         Check(record["sessionId"]!.GetValue<string>() == sessionB && record["title"]!.GetValue<string>() == "Current", "Matching cliSessionId did not retain the target session ID and source title.");
         Check(record["permissionMode"]!.GetValue<string>() == "target-private" && record["remoteMcpServersConfig"]!["account-specific"]!.GetValue<string>() == "target-private", "Target-specific Claude settings were overwritten.");
-        Check(!File.Exists(ps) && File.Exists(copiedNew) && ReadObject(copiedNew)["runtime-private"] is null && ReadObject(copiedNew)["remoteMcpServersConfig"] is null, "Claude index was merged or copied source credentials/settings.");
+        Check(File.Exists(ps) && File.Exists(copiedNew) && ReadObject(copiedNew)["runtime-private"] is null && ReadObject(copiedNew)["remoteMcpServersConfig"] is null, "A target-only conversation was removed or source credentials/settings were copied.");
         record["title"] = "Renamed"; record["lastFocusedAt"] = 50; record["isArchived"] = true; PutJson(pb, record); File.Delete(copiedNew);
+        AtomicFile.WriteText(Path.Combine(Path.GetDirectoryName(pb)!, "deleted_" + sessionNew[6..]), "1");
         var created = "local_" + Guid.NewGuid(); var cliCreated = Guid.NewGuid().ToString();
         PutJson(ClaudeIndexPath(desktop, b, created), ClaudeIndex(created, cliCreated, "Created in B", "target-private"));
         TransferOrganization(transfer, "b", "a", b, a);
         var returned = ReadObject(pa);
         Check(returned["sessionId"]!.GetValue<string>() == sessionA && returned["title"]!.GetValue<string>() == "Renamed" && returned["lastFocusedAt"]!.GetValue<int>() == 50
             && returned["isArchived"]!.GetValue<bool>() && returned["permissionMode"]!.GetValue<string>() == "source-private", "Claude A → B → A lost rename, order, archive, identity or stable session ID.");
-        Check(!File.Exists(pn) && File.Exists(ClaudeIndexPath(desktop, a, created)), "Claude A → B → A lost deletion or creation.");
-        TransferOrganization(transfer, "a", "b", a, b); Check(!File.Exists(ps) && !File.Exists(copiedNew), "Deleted Claude sessions reappeared.");
+        Check(File.Exists(pn) && File.Exists(ClaudeIndexPath(desktop, a, created)), "Claude A → B → A removed a conversation or lost a new one.");
+        TransferOrganization(transfer, "a", "b", a, b); Check(File.Exists(ps) && !File.Exists(copiedNew), "A conversation deleted in the target reappeared.");
         Check(File.ReadAllText(tasks) == "scheduled-unchanged" && File.ReadAllText(transcript) == "transcript-unchanged", "Claude transfer touched schedules or transcripts.");
         var missing = new OrganizationAccount(Guid.NewGuid().ToString(), DesktopOrg);
         Check(new ClaudeCodeOrganizationAdapter(desktop).Prepare(missing, a).Count == 0, "Unobserved terminal-only account cleared Desktop organization.");
         Directory.CreateDirectory(Path.GetDirectoryName(ClaudeIndexPath(desktop, missing, sessionA))!);
+        var kept = Directory.GetFiles(Path.GetDirectoryName(pa)!, "local_*.json").Length;
         TransferOrganization(transfer, "missing", "a", missing, a);
-        Check(Directory.GetFiles(Path.GetDirectoryName(pa)!, "local_*.json").Length == 0, "An observed empty source did not clear stale target indices.");
+        Check(kept > 0 && Directory.GetFiles(Path.GetDirectoryName(pa)!, "local_*.json").Length == kept, "Switching from an account without conversations removed the target's.");
         return Task.CompletedTask;
     });
     private static Task ClaudeOrganizationSwitchAsync() => InTemporaryStoreAsync(async paths =>
@@ -223,11 +224,12 @@ internal static partial class Program
         paths.EnsureDirectories(); var desktop = Path.Combine(paths.AppHome, "desktop");
         var a = new OrganizationAccount(DesktopAccount, DesktopOrg); var b = new OrganizationAccount(ClaudeSecond, DesktopOrg);
         var session = "local_" + Guid.NewGuid(); var second = "local_" + Guid.NewGuid();
-        var target = ClaudeIndexPath(desktop, b, session); var stale = ClaudeIndexPath(desktop, b, second);
-        var cli = Guid.NewGuid().ToString();
+        var target = ClaudeIndexPath(desktop, b, session); var other = ClaudeIndexPath(desktop, b, second);
+        var cli = Guid.NewGuid().ToString(); var otherCli = Guid.NewGuid().ToString();
+        PutJson(ClaudeIndexPath(desktop, a, second), ClaudeIndex(second, otherCli, "Other after", "a"));
         PutJson(ClaudeIndexPath(desktop, a, session), ClaudeIndex(session, cli, "After", "a"));
-        PutJson(target, ClaudeIndex(session, cli, "Before", "b")); PutJson(stale, ClaudeIndex(second, Guid.NewGuid().ToString(), "Stale", "b"));
-        var before = File.ReadAllBytes(target); var staleBefore = File.ReadAllBytes(stale);
+        PutJson(target, ClaudeIndex(session, cli, "Before", "b")); PutJson(other, ClaudeIndex(second, otherCli, "Other before", "b"));
+        var before = File.ReadAllBytes(target); var otherBefore = File.ReadAllBytes(other);
         var transfer = Transfer(paths, new ClaudeCodeOrganizationAdapter(desktop));
         transfer.AfterWriteForTesting = _ => throw new IOException("simulated process termination");
         try { transfer.Prepare("a", "b", a, b).Apply(); } catch (IOException) { }
@@ -236,20 +238,20 @@ internal static partial class Program
         var blocked = false; try { recovered.Recover("unrelated"); } catch (InvalidOperationException) { blocked = true; }
         Check(blocked && recovered.HasRecovery, "Recovery overwrote an unknown live identity.");
         recovered.Recover("a");
-        Check(File.ReadAllBytes(target).SequenceEqual(before) && File.ReadAllBytes(stale).SequenceEqual(staleBefore) && !recovered.HasRecovery, "Interrupted multi-file transfer was not restored byte for byte.");
+        Check(File.ReadAllBytes(target).SequenceEqual(before) && File.ReadAllBytes(other).SequenceEqual(otherBefore) && !recovered.HasRecovery, "Interrupted multi-file transfer was not restored byte for byte.");
         for (var failure = 1; failure <= 2; failure++)
         {
             recovered.AfterWriteForTesting = count => { if (count == failure) throw new IOException("injected index write failure"); };
             var interrupted = recovered.Prepare("a", "b", a, b);
             try { interrupted.Apply(); } catch (IOException) { interrupted.Rollback(); }
-            Check(File.ReadAllBytes(target).SequenceEqual(before) && File.ReadAllBytes(stale).SequenceEqual(staleBefore), "Organization rollback was not exact after write " + failure);
+            Check(File.ReadAllBytes(target).SequenceEqual(before) && File.ReadAllBytes(other).SequenceEqual(otherBefore), "Organization rollback was not exact after write " + failure);
         }
         recovered.AfterWriteForTesting = null;
         var change = recovered.Prepare("a", "b", a, b); change.Apply(); // Crash after credentials were installed, before journal archival.
         var latest = ReadObject(target); latest["title"] = "Newer legitimate target edits"; PutJson(target, latest);
         var latestBytes = File.ReadAllBytes(target);
         recovered.Recover("b");
-        Check(!recovered.HasRecovery && File.ReadAllBytes(target).SequenceEqual(latestBytes) && !File.Exists(stale), "Completed-target recovery discarded newer client edits.");
+        Check(!recovered.HasRecovery && File.ReadAllBytes(target).SequenceEqual(latestBytes) && ReadObject(other)["title"]!.GetValue<string>() == "Other after", "Completed-target recovery discarded newer client edits.");
         return Task.CompletedTask;
     });
     private static Task CodexOrganizationRecoveryAsync() => InTemporaryStoreAsync(async paths =>
@@ -300,7 +302,7 @@ internal static partial class Program
         cloudSelected["electron-account-renderer-state-v1"]!["inactive"]![CodexOrganizationAdapter.Scope(b)]!["globals"]!["selected-project"] = new JsonObject { ["type"] = "local", ["projectId"] = "stale" };
         PutJson(path, cloudSelected);
         var adjusted = JsonNode.Parse(new CodexOrganizationAdapter(paths.CodexHome).Prepare(a,b).Single().After!)!;
-        Check(adjusted["electron-account-renderer-state-v1"]!["inactive"]![CodexOrganizationAdapter.Scope(b)]!["globals"]!["selected-project"] is null, "A stale local selection survived replacement with a cloud-selected source.");
+        Check(adjusted["electron-account-renderer-state-v1"]!["inactive"]![CodexOrganizationAdapter.Scope(b)]!["globals"]!["selected-project"]!["projectId"]!.GetValue<string>() == "stale", "A cloud-selected source replaced the target's local selection.");
         cloudSelected["electron-account-renderer-state-v1"]!["owner"] = 12; PutJson(path, cloudSelected);
         var unknownOwnerRejected = false; try { new CodexOrganizationAdapter(paths.CodexHome).Prepare(a,b); } catch (InvalidDataException) { unknownOwnerRejected = true; }
         Check(unknownOwnerRejected, "Unknown Codex owner schema was accepted.");

@@ -205,7 +205,7 @@ internal sealed class ClaudeQuotaProvider(IClientSessionSource sessions, HttpCli
                     && Guid.TryParse(ProviderJson.Text(org, "uuid"), out var orgId)
                     && Guid.TryParse(session.OrganizationId, out var expectedOrg) && orgId == expectedOrg);
                 if (Guid.TryParse(ProviderJson.Text(account, "uuid"), out var stableAccount) && Guid.TryParse(ProviderJson.Text(org, "uuid"), out var stableOrg)) identity = stableAccount.ToString() + ":" + stableOrg.ToString();
-                email = ProviderJson.Text(account, "email"); name = ProviderJson.Text(account, "display_name") ?? "Claude";
+                email = ProviderJson.Text(account, "email"); name = ProviderIds.SessionName(ProviderIds.Claude, ProviderJson.Text(account, "display_name"));
                 plan = ProviderJson.Text(org, "organization_type")?.Replace("claude_", "") ?? plan;
                 if (ProviderJson.Text(org, "rate_limit_tier") is { } tier && System.Text.RegularExpressions.Regex.Match(tier, @"\d+x") is { Success: true } m) plan += " " + m.Value;
             }

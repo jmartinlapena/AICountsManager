@@ -6,6 +6,10 @@ internal static class ProviderIds
 {
     public const string Codex = "codex", Antigravity = "antigravity", Claude = "claude", Cursor = "cursor";
     public static string Name(string id) => id == Codex ? "Codex" : id == Antigravity ? "Antigravity" : id == Claude ? "Claude" : id == Cursor ? "Cursor" : id;
+    // An unsaved login is named after its person, the same way for every provider.
+    public static string SessionName(string id, string? person) =>
+        person?.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? Name(id);
+    public static string AccountTitle(string id, string account) => account == Name(id) ? account : Name(id) + " · " + account;
 }
 
 internal sealed record CurrentProviderSetting(string Id, string Name, bool Enabled);
