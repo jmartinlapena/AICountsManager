@@ -15,7 +15,7 @@ internal sealed partial class AICountsManagerService : IDisposable, IWidgetServi
     private readonly AccountProviderRegistry _accountProviders;
     private readonly WindowsIntegration _windows;
     private readonly CodexQuotaProvider _codexProvider;
-    private IReadOnlyList<ProviderUsage> OtherAccounts => _accountProviders.ReadingsExcept(ProviderIds.Codex);
+    private IReadOnlyList<ProviderUsage> OtherAccounts => [.. CurrentCodexCards(), .. _accountProviders.ReadingsExcept(ProviderIds.Codex)];
     public bool CanManageClaude => _accountProviders.CanManage(ProviderIds.Claude);
     public string? PendingClaudeName => _accountProviders.PendingName(ProviderIds.Claude);
     private bool ProviderEnabled(string id) => _accountProviders.IsEnabled(id);
@@ -156,6 +156,8 @@ internal sealed partial class AICountsManagerService : IDisposable, IWidgetServi
             return TrayTooltip.Format(CurrentProviders, other, active.Name,
                 active.SessionLimitNotApplicable ? null : active.SessionRemainingPercent, active.WeeklyRemainingPercent);
         }
+        if (other.FirstOrDefault(a => a.Provider == ProviderIds.Codex) is { } unsaved)
+            return TrayTooltip.Format(CurrentProviders, other, unsaved.Name, CurrentRemaining(unsaved, "session"), CurrentRemaining(unsaved, "weekly"));
         if (CodexEnabled && state is null && _profiles.LoadAppConfig().ActiveProfile is { Length: > 0 } name)
         {
             var usage = GetUsage(_profiles.LoadUsageCache(), name);
@@ -164,6 +166,10 @@ internal sealed partial class AICountsManagerService : IDisposable, IWidgetServi
         }
         return TrayTooltip.Format(CurrentProviders, other);
     }
+
+    private static double? CurrentRemaining(ProviderUsage usage, string quota) =>
+        usage.Quotas.FirstOrDefault(q => q.Id == quota) is { } found && !(quota == "session" && usage.SessionLimitNotApplicable)
+            ? DisplayRemainingPercent(found.Window) : null;
 
     public bool StrictVerificationEnabled() => _profiles.LoadAppConfig().StrictVerification;
 
@@ -225,6 +231,7 @@ internal sealed partial class AICountsManagerService : IDisposable, IWidgetServi
             requestedProfile = config.ActiveProfile;
             if (string.IsNullOrWhiteSpace(config.ActiveProfile))
             {
+                await RefreshCurrentSessionAsync(cancellationToken);
                 return null;
             }
             if (!File.Exists(_paths.ActiveAuthPath))
@@ -305,7 +312,12 @@ internal sealed partial class AICountsManagerService : IDisposable, IWidgetServi
             if (now < next)
                 return "Espera " + UsagePresentation.Duration((next - now).TotalSeconds) + " antes de volver a consultar Codex.";
             var profiles = CodexEnabled ? _profiles.ListProfiles() : Array.Empty<ProfileMeta>();
-            if (profiles.Count == 0) return null;
+            var unsaved = string.IsNullOrWhiteSpace(_profiles.LoadAppConfig().ActiveProfile);
+            if (profiles.Count == 0)
+            {
+                if (unsaved) await RefreshCurrentSessionAsync(cancellationToken);
+                return null;
+            }
             Diagnostics.Write("quota.batch.begin count=" + profiles.Count);
             AuthSnapshot? live = null;
             try { if (CodexEnabled && File.Exists(_paths.ActiveAuthPath)) live = await StableAuthFile.ReadAsync(_paths.ActiveAuthPath, cancellationToken: cancellationToken); }
@@ -341,6 +353,8 @@ internal sealed partial class AICountsManagerService : IDisposable, IWidgetServi
                 }
             }
             cancellationToken.ThrowIfCancellationRequested();
+            // The unsaved current login goes last, so a rate limit on the batch also covers it.
+            if (unsaved && !limited) await RefreshCurrentSessionAsync(cancellationToken);
             _nextBatchAllowed = DateTimeOffset.UtcNow.AddSeconds(15);
             NotifyStateChanged();
             Diagnostics.Write($"quota.batch.complete completed={completed} failed={failed} limited={limited}");
@@ -444,6 +458,7 @@ internal sealed partial class AICountsManagerService : IDisposable, IWidgetServi
             if (!CodexEnabled) return;
             if (!File.Exists(_paths.ActiveAuthPath))
             {
+                _codexCurrent = null;
                 _profiles.SaveAppConfig(_profiles.LoadAppConfig() with { ActiveProfile = null, LastUpdatedAt = UtcNow() });
                 NotifyStateChanged();
                 return;
@@ -452,6 +467,7 @@ internal sealed partial class AICountsManagerService : IDisposable, IWidgetServi
             if (await CompleteEnrollmentAsync(live, cancellationToken)) { NotifyStateChanged(); return; }
             var match = await _profiles.FindByIdentityAsync(live, cancellationToken);
             var config = _profiles.LoadAppConfig();
+            TrackCurrentSession(live, match is not null);
 
             if (match is null)
             {

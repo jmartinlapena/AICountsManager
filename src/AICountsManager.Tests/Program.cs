@@ -153,6 +153,8 @@ internal static partial class Program
         ("Codex account creation rejects duplicate names and the outgoing identity", CodexEnrollmentBoundariesAsync),
         ("Codex enrollment refuses running clients and preserves a concurrent completed login", CodexEnrollmentFailureAsync),
         ("Codex disabled watcher stays idle and catches up on enable", CodexDisabledWatcherAsync),
+        ("Codex shows the open login and saves it only when another account is added", CodexCurrentSessionAsync),
+        ("Codex current login explains a missing session and respects disable", CodexSessionStatesAsync),
         ("Claude Desktop and terminal archive round-trip preserves settings and history", ClaudeArchiveRoundTripAsync),
         ("Claude archive rolls back every interrupted write and refuses unsafe state", ClaudeArchiveRollbackAsync),
         ("Claude named accounts capture, switch, refresh, cancel and persist", ClaudeAccountsLifecycleAsync),

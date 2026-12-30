@@ -104,6 +104,8 @@ internal static partial class Program
             nameof(CodexEnrollmentBoundariesAsync),
             nameof(CodexEnrollmentFailureAsync),
             nameof(CodexDisabledWatcherAsync),
+            nameof(CodexCurrentSessionAsync),
+            nameof(CodexSessionStatesAsync),
         ],
         ["claude-accounts"] = [
             nameof(ClaudeArchiveRoundTripAsync),

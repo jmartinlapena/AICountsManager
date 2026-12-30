@@ -272,7 +272,8 @@ internal sealed class WidgetForm : IDisposable
             for (var position = 0; position < ordered.Count; position++)
             {
                 var account = ordered[position];
-                W.UIElement card = account.Provider == ProviderIds.Codex ? _rows[account.Name] : _externalRows[account.Id];
+                // Saved Codex profiles use their own rows; the unsaved current login is drawn like other providers.
+                W.UIElement card = _externalRows.TryGetValue(account.Id, out var external) ? external : _rows[account.Name];
                 if (stack.Children.IndexOf(card) != position) { stack.Children.Remove(card); stack.Children.Insert(position, card); }
             }
             foreach (var provider in _service.CurrentProviders) _providerToggles[provider.Id].IsChecked = provider.Enabled;

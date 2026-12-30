@@ -246,6 +246,7 @@ El workflow `.github/workflows/release.yml` ejecuta el mismo flujo en Windows y 
 
 - Si `codex` no se detecta automaticamente, puedes definir `CODEX_BINARY` con la ruta completa al ejecutable.
 - La deteccion busca, por este orden: `codex.exe` en `PATH`, el paquete de Microsoft Store `OpenAI.Codex`, `%LOCALAPPDATA%\\OpenAI\\Codex\\bin` y la instalacion global de npm.
+- La cuenta que Codex tiene abierta se muestra sin necesidad de guardarla; solo se guarda al anadir otra cuenta, igual que en Claude.
 - La sesion de Claude Desktop se localiza tanto en `%APPDATA%\\Claude` como en las carpetas de la instalacion directa y de Microsoft Store (`%LOCALAPPDATA%\\Claude-Data`).
 - Todas las consultas de uso utilizan HTTP sin lanzar procesos auxiliares: `https://chatgpt.com/backend-api/wham/usage` o la base definida en `config.toml`.
 - Las ventanas se clasifican por `windowDurationMins`: 300 minutos para la sesion de cinco horas y 10.080 minutos para la semanal.
